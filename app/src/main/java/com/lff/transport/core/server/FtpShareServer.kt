@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class FtpShareServer(
     private val bindIp: String,
     private val port: Int,
-    private val settings: AppSettings,
+    private val settingsProvider: () -> AppSettings,
     private val vfs: VirtualFileSystem,
     private val onClientCountChanged: (Int) -> Unit,
     private val onActivity: () -> Unit
@@ -41,6 +41,9 @@ class FtpShareServer(
     companion object {
         private const val TAG = "FtpServer"
     }
+
+    private val settings: AppSettings
+        get() = settingsProvider()
 
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
@@ -496,10 +499,15 @@ class FtpShareServer(
 
     private fun formatMlsdLine(entry: VfsEntry): String {
         val type = if (entry.isDirectory) "dir" else "file"
+        val perm = if (entry.isDirectory) {
+            if (entry.isWritable) "cdeflmp" else "el"
+        } else {
+            if (entry.isWritable) "adfrw" else "r"
+        }
         val fmt = SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
         val modify = fmt.format(Date(entry.lastModified))
-        return "type=$type;size=${entry.size};modify=$modify; ${entry.name}"
+        return "type=$type;size=${entry.size};modify=$modify;perm=$perm; ${entry.name}"
     }
 }

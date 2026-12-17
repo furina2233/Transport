@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
 import com.lff.transport.data.model.RootMappingMode
+import com.lff.transport.data.model.RootTransportProtocol
 import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -45,9 +46,11 @@ class SettingsRepository(private val context: Context) {
         val SMB_FORWARD_PORT_445 = booleanPreferencesKey("smb_forward_port_445")
         val MDNS_HOST_NAME = stringPreferencesKey("mdns_host_name")
         val MDNS_PORT = intPreferencesKey("mdns_port")
+        val MDNS_PROTOCOL = stringPreferencesKey("mdns_protocol")
         val FIXED_IP_ADDRESS = stringPreferencesKey("fixed_ip_address")
         val FIXED_IP_PORT = intPreferencesKey("fixed_ip_port")
         val FIXED_IP_FORWARD_PORT_21 = booleanPreferencesKey("fixed_ip_forward_port_21")
+        val FIXED_IP_PROTOCOL = stringPreferencesKey("fixed_ip_protocol")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -79,9 +82,15 @@ class SettingsRepository(private val context: Context) {
             smbForwardPort445 = prefs[Keys.SMB_FORWARD_PORT_445] ?: true,
             mdnsHostName = prefs[Keys.MDNS_HOST_NAME] ?: "transport",
             mdnsPort = prefs[Keys.MDNS_PORT] ?: 2121,
+            mdnsProtocol = prefs[Keys.MDNS_PROTOCOL]?.let {
+                runCatching { RootTransportProtocol.valueOf(it) }.getOrNull()
+            } ?: RootTransportProtocol.SMB,
             fixedIpAddress = prefs[Keys.FIXED_IP_ADDRESS] ?: "192.168.43.1",
             fixedIpPort = prefs[Keys.FIXED_IP_PORT] ?: 2121,
-            fixedIpForwardPort21 = prefs[Keys.FIXED_IP_FORWARD_PORT_21] ?: false
+            fixedIpForwardPort21 = prefs[Keys.FIXED_IP_FORWARD_PORT_21] ?: false,
+            fixedIpProtocol = prefs[Keys.FIXED_IP_PROTOCOL]?.let {
+                runCatching { RootTransportProtocol.valueOf(it) }.getOrNull()
+            } ?: RootTransportProtocol.SMB
         )
     }
 
@@ -103,9 +112,11 @@ class SettingsRepository(private val context: Context) {
         smbForwardPort445: Boolean,
         mdnsHostName: String,
         mdnsPort: Int,
+        mdnsProtocol: RootTransportProtocol,
         fixedIpAddress: String,
         fixedIpPort: Int,
-        fixedIpForwardPort21: Boolean
+        fixedIpForwardPort21: Boolean,
+        fixedIpProtocol: RootTransportProtocol
     ) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.ROOT_MAPPING_MODE] = mode.name
@@ -113,9 +124,11 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SMB_FORWARD_PORT_445] = smbForwardPort445
             prefs[Keys.MDNS_HOST_NAME] = mdnsHostName.ifBlank { "transport" }
             prefs[Keys.MDNS_PORT] = mdnsPort
+            prefs[Keys.MDNS_PROTOCOL] = mdnsProtocol.name
             prefs[Keys.FIXED_IP_ADDRESS] = fixedIpAddress.ifBlank { "192.168.43.1" }
             prefs[Keys.FIXED_IP_PORT] = fixedIpPort
             prefs[Keys.FIXED_IP_FORWARD_PORT_21] = fixedIpForwardPort21
+            prefs[Keys.FIXED_IP_PROTOCOL] = fixedIpProtocol.name
         }
     }
 

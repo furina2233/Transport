@@ -7,6 +7,7 @@ import com.lff.transport.core.log.AppLogger
 import com.lff.transport.core.root.RootShellHelper
 import com.lff.transport.core.vfs.VirtualFileSystem
 import com.lff.transport.data.model.AppSettings
+import com.lff.transport.data.model.RootTransportProtocol
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,8 @@ interface ShareEngine {
     val activePort: Int
     suspend fun start(): Result<Unit>
     suspend fun stop()
+    /** 服务运行中配置或目录树变更时的热更新回调 */
+    suspend fun onConfigChanged(settings: AppSettings, nodes: List<VirtualNode>) {}
 }
 
 /**
@@ -32,30 +35,30 @@ interface ShareEngine {
 class NormalFtpEngine(
     private val context: Context,
     private val hotspot: HotspotInfo,
-    private val settings: AppSettings,
+    private val settingsProvider: () -> AppSettings,
     private val nodesProvider: () -> List<VirtualNode>,
     private val onClientCountChanged: (Int) -> Unit,
     private val onActivity: () -> Unit
 ) : ShareEngine {
 
     private var server: FtpShareServer? = null
+    private val initialSettings = settingsProvider()
 
-    override val activePort: Int = settings.ftpPort
-    override val mappingAddress: String = "ftp://${hotspot.ipAddress}:${settings.ftpPort}"
+    override val activePort: Int = initialSettings.ftpPort
+    override val mappingAddress: String = "ftp://${hotspot.ipAddress}:${initialSettings.ftpPort}"
 
     override suspend fun start(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val vfs = VirtualFileSystem(
                 context = context,
                 nodesProvider = nodesProvider,
-                readOnly = settings.readOnly,
-                quickAccessAlwaysWritable = settings.quickAccessAlwaysWritable,
+                settingsProvider = settingsProvider,
                 allowRootRead = false
             )
             val ftp = FtpShareServer(
                 bindIp = hotspot.ipAddress,
-                port = settings.ftpPort,
-                settings = settings,
+                port = initialSettings.ftpPort,
+                settingsProvider = settingsProvider,
                 vfs = vfs,
                 onClientCountChanged = onClientCountChanged,
                 onActivity = onActivity
@@ -72,12 +75,12 @@ class NormalFtpEngine(
 }
 
 /**
- * ROOT 模式：mDNS（.local）映射引擎
+ * ROOT 模式：mDNS（.local）映射引擎，支持 SMB（直接打开文件）或 FTP
  */
 class MdnsRootEngine(
     private val context: Context,
     private val hotspot: HotspotInfo,
-    private val settings: AppSettings,
+    private val settingsProvider: () -> AppSettings,
     private val nodesProvider: () -> List<VirtualNode>,
     private val onClientCountChanged: (Int) -> Unit,
     private val onActivity: () -> Unit
@@ -86,18 +89,26 @@ class MdnsRootEngine(
         private const val TAG = "MdnsEngine"
     }
 
+    private val initialSettings = settingsProvider()
     private var ftpServer: FtpShareServer? = null
+    private var smbEngine: SmbRootEngine? = null
     private var jmdns: JmDNS? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var multicastRouteAdded = false
 
-    private val cleanHost = settings.mdnsHostName
+    private val cleanHost = initialSettings.mdnsHostName
         .trim()
         .removeSuffix(".local")
         .ifBlank { "transport" }
+    private val useSmb = initialSettings.mdnsProtocol == RootTransportProtocol.SMB
+    private val shareName = initialSettings.smbShareName.trim().ifBlank { "Transport" }
 
-    override val activePort: Int = settings.mdnsPort
-    override val mappingAddress: String = "ftp://$cleanHost.local:${settings.mdnsPort}"
+    override val activePort: Int = if (useSmb) 445 else initialSettings.mdnsPort
+    override val mappingAddress: String = if (useSmb) {
+        "\\\\$cleanHost.local\\$shareName"
+    } else {
+        "ftp://$cleanHost.local:${initialSettings.mdnsPort}"
+    }
 
     override suspend fun start(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -121,38 +132,54 @@ class MdnsRootEngine(
                 multicastRouteAdded = routeRes.isSuccess
             }
 
-            val vfs = VirtualFileSystem(
-                context = context,
-                nodesProvider = nodesProvider,
-                readOnly = settings.readOnly,
-                quickAccessAlwaysWritable = settings.quickAccessAlwaysWritable,
-                allowRootRead = settings.allowAllPartitions
-            )
-            val ftp = FtpShareServer(
-                bindIp = hotspot.ipAddress,
-                port = settings.mdnsPort,
-                settings = settings,
-                vfs = vfs,
-                onClientCountChanged = onClientCountChanged,
-                onActivity = onActivity
-            )
-            ftp.start()
-            ftpServer = ftp
+            if (useSmb) {
+                val smb = SmbRootEngine(
+                    context = context,
+                    hotspot = hotspot,
+                    settingsProvider = settingsProvider,
+                    nodesProvider = nodesProvider
+                )
+                smb.start().getOrThrow()
+                smbEngine = smb
+            } else {
+                val vfs = VirtualFileSystem(
+                    context = context,
+                    nodesProvider = nodesProvider,
+                    settingsProvider = settingsProvider,
+                    allowRootRead = initialSettings.allowAllPartitions
+                )
+                val ftp = FtpShareServer(
+                    bindIp = hotspot.ipAddress,
+                    port = initialSettings.mdnsPort,
+                    settingsProvider = settingsProvider,
+                    vfs = vfs,
+                    onClientCountChanged = onClientCountChanged,
+                    onActivity = onActivity
+                )
+                ftp.start()
+                ftpServer = ftp
+            }
 
             val addr = InetAddress.getByName(hotspot.ipAddress)
             val mdns = JmDNS.create(addr, cleanHost)
+            val serviceType = if (useSmb) "_smb._tcp.local." else "_ftp._tcp.local."
+            val servicePort = if (useSmb) 445 else initialSettings.mdnsPort
             val serviceInfo = ServiceInfo.create(
-                "_ftp._tcp.local.",
+                serviceType,
                 cleanHost,
-                settings.mdnsPort,
+                servicePort,
                 "path=/"
             )
             mdns.registerService(serviceInfo)
             jmdns = mdns
-            AppLogger.info(TAG, "mDNS 广播已启动: $cleanHost.local -> ${hotspot.ipAddress}:${settings.mdnsPort}")
+            AppLogger.info(TAG, "mDNS 广播已启动: $mappingAddress -> ${hotspot.ipAddress}:$servicePort")
         }.onFailure {
             stop()
         }
+    }
+
+    override suspend fun onConfigChanged(settings: AppSettings, nodes: List<VirtualNode>) {
+        smbEngine?.onConfigChanged(settings, nodes)
     }
 
     override suspend fun stop() = withContext(Dispatchers.IO) {
@@ -163,6 +190,8 @@ class MdnsRootEngine(
         jmdns = null
         ftpServer?.stop()
         ftpServer = null
+        smbEngine?.stop()
+        smbEngine = null
         if (multicastRouteAdded && hotspot.interfaceName.isNotBlank()) {
             val iface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
             RootShellHelper.exec(
@@ -180,12 +209,12 @@ class MdnsRootEngine(
 }
 
 /**
- * ROOT 模式：固定 IP 地址映射引擎
+ * ROOT 模式：固定 IP 地址映射引擎，支持 SMB（直接打开文件）或 FTP
  */
 class FixedIpRootEngine(
     private val context: Context,
     private val hotspot: HotspotInfo,
-    private val settings: AppSettings,
+    private val settingsProvider: () -> AppSettings,
     private val nodesProvider: () -> List<VirtualNode>,
     private val onClientCountChanged: (Int) -> Unit,
     private val onActivity: () -> Unit
@@ -194,17 +223,22 @@ class FixedIpRootEngine(
         private const val TAG = "FixedIpEngine"
     }
 
+    private val initialSettings = settingsProvider()
     private var ftpServer: FtpShareServer? = null
+    private var smbEngine: SmbRootEngine? = null
     private var port21Forwarded = false
     private var fixedIpAdded = false
 
-    private val targetIp = settings.fixedIpAddress.trim().ifBlank { "192.168.43.1" }
-    override val activePort: Int = settings.fixedIpPort
+    private val targetIp = initialSettings.fixedIpAddress.trim().ifBlank { "192.168.43.1" }
+    private val useSmb = initialSettings.fixedIpProtocol == RootTransportProtocol.SMB
+    private val shareName = initialSettings.smbShareName.trim().ifBlank { "Transport" }
+
+    override val activePort: Int = if (useSmb) 445 else initialSettings.fixedIpPort
     override val mappingAddress: String
-        get() = if (settings.fixedIpForwardPort21) {
-            "ftp://$targetIp"
-        } else {
-            "ftp://$targetIp:${settings.fixedIpPort}"
+        get() = when {
+            useSmb -> "\\\\$targetIp\\$shareName"
+            initialSettings.fixedIpForwardPort21 -> "ftp://$targetIp"
+            else -> "ftp://$targetIp:${initialSettings.fixedIpPort}"
         }
 
     override suspend fun start(): Result<Unit> = withContext(Dispatchers.IO) {
@@ -233,31 +267,42 @@ class FixedIpRootEngine(
             fixedIpAdded = true
             AppLogger.info(TAG, "已无损绑定固定热点 IP ($iface += $targetIp/32)")
 
-            val vfs = VirtualFileSystem(
-                context = context,
-                nodesProvider = nodesProvider,
-                readOnly = settings.readOnly,
-                quickAccessAlwaysWritable = settings.quickAccessAlwaysWritable,
-                allowRootRead = settings.allowAllPartitions
-            )
-            val ftp = FtpShareServer(
-                bindIp = targetIp,
-                port = settings.fixedIpPort,
-                settings = settings,
-                vfs = vfs,
-                onClientCountChanged = onClientCountChanged,
-                onActivity = onActivity
-            )
-            ftp.start()
-            ftpServer = ftp
-
-            if (settings.fixedIpForwardPort21 && settings.fixedIpPort != 21) {
-                val fwd = RootShellHelper.exec(
-                    "iptables -t nat -A PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${settings.fixedIpPort}"
+            if (useSmb) {
+                val smb = SmbRootEngine(
+                    context = context,
+                    hotspot = hotspot,
+                    settingsProvider = settingsProvider,
+                    nodesProvider = nodesProvider,
+                    overrideBindIp = targetIp
                 )
-                port21Forwarded = fwd.isSuccess
-                if (port21Forwarded) {
-                    AppLogger.info(TAG, "已启用 21 -> ${settings.fixedIpPort} 端口转发")
+                smb.start().getOrThrow()
+                smbEngine = smb
+            } else {
+                val vfs = VirtualFileSystem(
+                    context = context,
+                    nodesProvider = nodesProvider,
+                    settingsProvider = settingsProvider,
+                    allowRootRead = initialSettings.allowAllPartitions
+                )
+                val ftp = FtpShareServer(
+                    bindIp = targetIp,
+                    port = initialSettings.fixedIpPort,
+                    settingsProvider = settingsProvider,
+                    vfs = vfs,
+                    onClientCountChanged = onClientCountChanged,
+                    onActivity = onActivity
+                )
+                ftp.start()
+                ftpServer = ftp
+
+                if (initialSettings.fixedIpForwardPort21 && initialSettings.fixedIpPort != 21) {
+                    val fwd = RootShellHelper.exec(
+                        "iptables -t nat -A PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${initialSettings.fixedIpPort}"
+                    )
+                    port21Forwarded = fwd.isSuccess
+                    if (port21Forwarded) {
+                        AppLogger.info(TAG, "已启用 21 -> ${initialSettings.fixedIpPort} 端口转发")
+                    }
                 }
             }
         }.onFailure {
@@ -265,14 +310,20 @@ class FixedIpRootEngine(
         }
     }
 
+    override suspend fun onConfigChanged(settings: AppSettings, nodes: List<VirtualNode>) {
+        smbEngine?.onConfigChanged(settings, nodes)
+    }
+
     override suspend fun stop() = withContext(Dispatchers.IO) {
         ftpServer?.stop()
         ftpServer = null
+        smbEngine?.stop()
+        smbEngine = null
         if (hotspot.interfaceName.isNotBlank()) {
             val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
             if (port21Forwarded) {
                 RootShellHelper.exec(
-                    "iptables -t nat -D PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${settings.fixedIpPort} 2>/dev/null"
+                    "iptables -t nat -D PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${initialSettings.fixedIpPort} 2>/dev/null"
                 )
                 port21Forwarded = false
             }
@@ -289,30 +340,34 @@ class FixedIpRootEngine(
 }
 
 /**
- * ROOT 模式：SMB2/3 映射引擎（通过符号链接还原虚拟目录树，避免 mount/umount 影响系统存储挂载，结合内嵌静态 smbd 提供服务）
+ * ROOT 模式：SMB2/3 映射引擎（通过符号链接还原虚拟目录树，结合内嵌静态 smbd 提供服务并支持热重载）
  */
 class SmbRootEngine(
     private val context: Context,
     private val hotspot: HotspotInfo,
-    private val settings: AppSettings,
-    private val nodes: List<VirtualNode>
+    private val settingsProvider: () -> AppSettings,
+    private val nodesProvider: () -> List<VirtualNode>,
+    private val overrideBindIp: String? = null
 ) : ShareEngine {
     companion object {
         private const val TAG = "SmbEngine"
         private const val RUNTIME_DIR = "/data/local/tmp/transport_smb"
         private const val MOUNT_ROOT = "/data/local/tmp/transport_smb/mnt"
         private const val SMB_CONF_PATH = "/data/local/tmp/transport_smb/smb.conf"
-        private const val SMB_PID_PATH = "/data/local/tmp/transport_smb/smbd-smb.conf.pid"
         private const val SMB_PASSWD_PATH = "/data/local/tmp/transport_smb/smbpasswd"
         private const val SMB_LOG_PATH = "/data/local/tmp/transport_smb/smbd.log"
         private const val INTERNAL_SMB_PORT = 4450
     }
 
     private var portRuleAdded = false
-    private val shareName = settings.smbShareName.trim().ifBlank { "Transport" }
+    private val bindIp: String = overrideBindIp?.takeIf { it.isNotBlank() } ?: hotspot.ipAddress
+    private val shareName: String
+        get() = settingsProvider().smbShareName.trim().ifBlank { "Transport" }
 
-    override val activePort: Int = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
-    override val mappingAddress: String = "\\\\${hotspot.ipAddress}\\$shareName"
+    override val activePort: Int
+        get() = if (settingsProvider().smbForwardPort445) 445 else INTERNAL_SMB_PORT
+    override val mappingAddress: String
+        get() = "\\\\$bindIp\\$shareName"
 
     override suspend fun start(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -327,108 +382,17 @@ class SmbRootEngine(
                 "mkdir -p '$RUNTIME_DIR/lock' '$RUNTIME_DIR/state' '$RUNTIME_DIR/cache' '$RUNTIME_DIR/private' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'",
                 "chmod 755 '$RUNTIME_DIR' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'"
             )
-            buildSymlinkTree()
+            buildSymlinkTree(nodesProvider())
 
             // 2. 定位内嵌静态 smbd 二进制
             val smbdBin = findSmbdBinary()
                 ?: error("未找到内嵌 SMB2/3 服务端二进制（libtransport_smb.so）")
 
-            val onlyQuickAccess = nodes.any { it.type == VirtualNodeType.QUICK_ACCESS_DIR } &&
-                nodes.none { it.type == VirtualNodeType.MAPPED_DIR }
-            val effectiveMainReadOnly = settings.readOnly && !(settings.quickAccessAlwaysWritable && onlyQuickAccess)
-            val readOnlyFlag = if (effectiveMainReadOnly) "yes" else "no"
-            val guestFlag = if (settings.allowAnonymous) "yes" else "no"
-            val mapToGuest = if (settings.allowAnonymous) "Bad User" else "Never"
+            val settings = settingsProvider()
+            val listenPort = writeSmbConfig(settings, nodesProvider())
 
-            // 若关闭匿名访问，生成标准 smbpasswd 文件（使用纯 Kotlin MD4 计算 NT Hash）
-            val authUser = settings.username.trim().ifBlank { "transport" }
-            if (!settings.allowAnonymous) {
-                val ntHash = computeNtHashHex(settings.password)
-                val passwdLine = "$authUser:0:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:$ntHash:[U          ]:LCT-00000001:"
-                val escPasswd = RootShellHelper.escapeSingleQuotes(passwdLine)
-                RootShellHelper.exec(
-                    "printf '%s\\n' '$escPasswd' > '$SMB_PASSWD_PATH'",
-                    "chmod 600 '$SMB_PASSWD_PATH'"
-                )
-            } else {
-                RootShellHelper.exec(": > '$SMB_PASSWD_PATH'", "chmod 600 '$SMB_PASSWD_PATH'")
-            }
-
-            // ROOT 进程可直接监听 445 端口；启用 wide links 以安全穿透符号链接虚拟目录树
-            val listenPort = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
-            val shareAuthLine = if (!settings.allowAnonymous) "  valid users = $authUser" else ""
-
-            // 当开启只读且同时开启“快速访问文件夹始终可写”并存在其他映射目录时，额外导出可写共享段以保护普通映射目录
-            val extraQuickShare = if (settings.readOnly && settings.quickAccessAlwaysWritable && !onlyQuickAccess) {
-                val quickNode = nodes.firstOrNull { it.type == VirtualNodeType.QUICK_ACCESS_DIR }
-                val quickBacking = quickNode?.realPath?.let { toRootBackingPath(it) } ?: "/data/media/0/Transport"
-                """
-
-                [${shareName}-QuickAccess]
-                  path = $quickBacking
-                  browseable = yes
-                  read only = no
-                  guest ok = $guestFlag
-                  force user = root
-                  create mask = 0664
-                  directory mask = 0775
-                $shareAuthLine
-                """.trimIndent()
-            } else {
-                ""
-            }
-            val confContent = """
-                [global]
-                  workgroup = WORKGROUP
-                  netbios name = TRANSPORT
-                  server string = Transport SMB
-                  server role = standalone server
-                  server min protocol = SMB2
-                  server max protocol = SMB3
-                  security = user
-                  ntlm auth = ntlmv2-only
-                  map to guest = $mapToGuest
-                  guest account = root
-                  passdb backend = smbpasswd:$SMB_PASSWD_PATH
-                  allow insecure wide links = yes
-                  unix extensions = no
-                  smb ports = $listenPort
-                  interfaces = ${hotspot.ipAddress} 127.0.0.1
-                  bind interfaces only = yes
-                  load printers = no
-                  printing = bsd
-                  printcap name = /dev/null
-                  disable spoolss = yes
-                  pid directory = $RUNTIME_DIR
-                  lock directory = $RUNTIME_DIR/lock
-                  state directory = $RUNTIME_DIR/state
-                  cache directory = $RUNTIME_DIR/cache
-                  private dir = $RUNTIME_DIR/private
-                  ncalrpc dir = $RUNTIME_DIR/ncalrpc
-                  log file = $SMB_LOG_PATH
-                  max log size = 256
-                  log level = 1
-
-                [$shareName]
-                  path = $MOUNT_ROOT
-                  browseable = yes
-                  read only = $readOnlyFlag
-                  guest ok = $guestFlag
-                  follow symlinks = yes
-                  wide links = yes
-                  force user = root
-                  create mask = 0664
-                  directory mask = 0775
-                $shareAuthLine
-                $extraQuickShare
-            """.trimIndent()
-
-            val escConf = RootShellHelper.escapeSingleQuotes(confContent)
             // 必须使用标准 -D 守护进程模式让 smbd 独立 setsid() 建新进程组，禁止传 --no-process-group
-            val startRes = RootShellHelper.exec(
-                "printf '%s\\n' '$escConf' > '$SMB_CONF_PATH'",
-                "'$smbdBin' -s '$SMB_CONF_PATH' -D"
-            )
+            val startRes = RootShellHelper.exec("'$smbdBin' -s '$SMB_CONF_PATH' -D")
             kotlinx.coroutines.delay(500L)
             val alive = isSmbdAlive()
             if (!startRes.isSuccess || !alive) {
@@ -450,11 +414,20 @@ class SmbRootEngine(
         }
     }
 
+    override suspend fun onConfigChanged(settings: AppSettings, nodes: List<VirtualNode>) = withContext(Dispatchers.IO) {
+        if (!isSmbdAlive()) return@withContext
+        RootShellHelper.exec("rm -rf '$MOUNT_ROOT'", "mkdir -p '$MOUNT_ROOT'", "chmod 755 '$MOUNT_ROOT'")
+        buildSymlinkTree(nodes)
+        writeSmbConfig(settings, nodes)
+        reloadSmbd()
+        AppLogger.info(TAG, "SMB 配置与目录树已热重载（只读=${settings.readOnly}）")
+    }
+
     override suspend fun stop() = withContext(Dispatchers.IO) {
         stopExistingSmbd()
         if (portRuleAdded && hotspot.interfaceName.isNotBlank()) {
             val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
-            val listenPort = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
+            val listenPort = if (settingsProvider().smbForwardPort445) 445 else INTERNAL_SMB_PORT
             RootShellHelper.exec(
                 "iptables -D INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || true"
             )
@@ -463,6 +436,114 @@ class SmbRootEngine(
         // 仅清理符号链接树与临时运行文件，不会触及任何目标真实目录
         RootShellHelper.exec("rm -rf '$MOUNT_ROOT' '$SMB_CONF_PATH' '$SMB_PASSWD_PATH'")
         AppLogger.info(TAG, "SMB 服务已停止并清理临时目录")
+    }
+
+    private suspend fun writeSmbConfig(settings: AppSettings, nodes: List<VirtualNode>): Int {
+        val onlyQuickAccess = nodes.any { it.type == VirtualNodeType.QUICK_ACCESS_DIR } &&
+            nodes.none { it.type == VirtualNodeType.MAPPED_DIR }
+        val effectiveMainReadOnly = settings.readOnly && !(settings.quickAccessAlwaysWritable && onlyQuickAccess)
+        val readOnlyFlag = if (effectiveMainReadOnly) "yes" else "no"
+        val guestFlag = if (settings.allowAnonymous) "yes" else "no"
+        val mapToGuest = if (settings.allowAnonymous) "Bad User" else "Never"
+
+        val authUser = settings.username.trim().ifBlank { "transport" }
+        if (!settings.allowAnonymous) {
+            val ntHash = computeNtHashHex(settings.password)
+            val passwdLine = "$authUser:0:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:$ntHash:[U          ]:LCT-00000001:"
+            val escPasswd = RootShellHelper.escapeSingleQuotes(passwdLine)
+            RootShellHelper.exec(
+                "printf '%s\\n' '$escPasswd' > '$SMB_PASSWD_PATH'",
+                "chmod 600 '$SMB_PASSWD_PATH'"
+            )
+        } else {
+            RootShellHelper.exec(": > '$SMB_PASSWD_PATH'", "chmod 600 '$SMB_PASSWD_PATH'")
+        }
+
+        val listenPort = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
+        val shareAuthLine = if (!settings.allowAnonymous) "  valid users = $authUser" else ""
+        val extraQuickShare = if (settings.readOnly && settings.quickAccessAlwaysWritable && !onlyQuickAccess) {
+            val quickNode = nodes.firstOrNull { it.type == VirtualNodeType.QUICK_ACCESS_DIR }
+            val quickBacking = quickNode?.realPath?.let { toRootBackingPath(it) } ?: "/data/media/0/Transport"
+            """
+
+            [${shareName}-QuickAccess]
+              path = $quickBacking
+              browseable = yes
+              read only = no
+              guest ok = $guestFlag
+              force user = root
+              create mask = 0664
+              directory mask = 0775
+            $shareAuthLine
+            """.trimIndent()
+        } else {
+            ""
+        }
+
+        val confContent = """
+            [global]
+              workgroup = WORKGROUP
+              netbios name = TRANSPORT
+              server string = Transport SMB
+              server role = standalone server
+              server min protocol = SMB2
+              server max protocol = SMB3
+              security = user
+              ntlm auth = ntlmv2-only
+              map to guest = $mapToGuest
+              guest account = root
+              passdb backend = smbpasswd:$SMB_PASSWD_PATH
+              allow insecure wide links = yes
+              unix extensions = no
+              smb ports = $listenPort
+              interfaces = $bindIp 127.0.0.1
+              bind interfaces only = yes
+              load printers = no
+              printing = bsd
+              printcap name = /dev/null
+              disable spoolss = yes
+              pid directory = $RUNTIME_DIR
+              lock directory = $RUNTIME_DIR/lock
+              state directory = $RUNTIME_DIR/state
+              cache directory = $RUNTIME_DIR/cache
+              private dir = $RUNTIME_DIR/private
+              ncalrpc dir = $RUNTIME_DIR/ncalrpc
+              log file = $SMB_LOG_PATH
+              max log size = 256
+              log level = 1
+
+            [$shareName]
+              path = $MOUNT_ROOT
+              browseable = yes
+              read only = $readOnlyFlag
+              guest ok = $guestFlag
+              follow symlinks = yes
+              wide links = yes
+              force user = root
+              create mask = 0664
+              directory mask = 0775
+            $shareAuthLine
+            $extraQuickShare
+        """.trimIndent()
+
+        val escConf = RootShellHelper.escapeSingleQuotes(confContent)
+        RootShellHelper.exec("printf '%s\\n' '$escConf' > '$SMB_CONF_PATH'")
+        return listenPort
+    }
+
+    private suspend fun reloadSmbd() {
+        RootShellHelper.exec(
+            """
+            for pf in '$RUNTIME_DIR'/*.pid; do
+              if [ -f "${'$'}pf" ]; then
+                PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
+                if [ -n "${'$'}PID" ] && [ "${'$'}PID" -gt 1 ] 2>/dev/null; then
+                  kill -HUP "${'$'}PID" 2>/dev/null || true
+                fi
+              fi
+            done
+            """.trimIndent()
+        )
     }
 
     private suspend fun stopExistingSmbd() {
@@ -500,7 +581,7 @@ class SmbRootEngine(
     /**
      * 使用符号链接构建虚拟目录树，并将 /storage/emulated/0 映射为底层 /data/media/0 以绕过 FUSE
      */
-    private suspend fun buildSymlinkTree() {
+    private suspend fun buildSymlinkTree(nodes: List<VirtualNode>) {
         val nodeById = nodes.associateBy { it.id }
 
         fun buildVirtualRelativePath(node: VirtualNode): String {
@@ -513,7 +594,6 @@ class SmbRootEngine(
             return chain.asReversed().joinToString("/")
         }
 
-        // 先创建全部普通虚拟目录
         for (node in nodes.filter { it.type == VirtualNodeType.VIRTUAL_DIR }) {
             val rel = buildVirtualRelativePath(node)
             val dirPath = "$MOUNT_ROOT/$rel"
@@ -521,7 +601,6 @@ class SmbRootEngine(
             RootShellHelper.exec("mkdir -p '$escDir'")
         }
 
-        // 再为每个映射目录与快速访问目录创建指向真实物理路径的符号链接
         for (node in nodes.filter { it.isRealMapping }) {
             val rawReal = node.realPath ?: continue
             val backingPath = toRootBackingPath(rawReal)

@@ -20,6 +20,14 @@ enum class RootMappingMode {
 }
 
 /**
+ * ROOT 模式（mDNS / 固定 IP）底层传输协议
+ */
+enum class RootTransportProtocol(val label: String) {
+    SMB("SMB（支持直接打开）"),
+    FTP("FTP")
+}
+
+/**
  * 文件名编码兼容选项
  */
 enum class FilenameEncoding(val charsetName: String, val label: String) {
@@ -83,10 +91,12 @@ data class AppSettings(
     // ROOT - mDNS 设置
     val mdnsHostName: String = "transport",
     val mdnsPort: Int = 2121,
+    val mdnsProtocol: RootTransportProtocol = RootTransportProtocol.SMB,
     // ROOT - 固定 IP 设置
     val fixedIpAddress: String = "192.168.43.1",
     val fixedIpPort: Int = 2121,
-    val fixedIpForwardPort21: Boolean = false
+    val fixedIpForwardPort21: Boolean = false,
+    val fixedIpProtocol: RootTransportProtocol = RootTransportProtocol.SMB
 )
 
 /**

@@ -64,6 +64,7 @@ import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
 import com.lff.transport.data.model.IdleTimeoutOption
 import com.lff.transport.data.model.RootMappingMode
+import com.lff.transport.data.model.RootTransportProtocol
 import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.model.ServiceRuntimeState
 import com.lff.transport.data.model.ThemeMode
@@ -95,9 +96,11 @@ fun SettingsPage(
     var smbForward445 by remember(settings.smbForwardPort445) { mutableStateOf(settings.smbForwardPort445) }
     var mdnsHostName by remember(settings.mdnsHostName) { mutableStateOf(settings.mdnsHostName) }
     var mdnsPortText by remember(settings.mdnsPort) { mutableStateOf(settings.mdnsPort.toString()) }
+    var mdnsProtocol by remember(settings.mdnsProtocol) { mutableStateOf(settings.mdnsProtocol) }
     var fixedIpText by remember(settings.fixedIpAddress) { mutableStateOf(settings.fixedIpAddress) }
     var fixedIpPortText by remember(settings.fixedIpPort) { mutableStateOf(settings.fixedIpPort.toString()) }
     var fixedIpForward21 by remember(settings.fixedIpForwardPort21) { mutableStateOf(settings.fixedIpForwardPort21) }
+    var fixedIpProtocol by remember(settings.fixedIpProtocol) { mutableStateOf(settings.fixedIpProtocol) }
 
     // 常规模式自定义端口草稿状态
     var ftpPortText by remember(settings.ftpPort) { mutableStateOf(settings.ftpPort.toString()) }
@@ -257,6 +260,27 @@ fun SettingsPage(
                             }
 
                             RootMappingMode.MDNS -> {
+                                Text(
+                                    text = "传输协议",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    RootTransportProtocol.entries.forEachIndexed { idx, proto ->
+                                        SegmentedButton(
+                                            selected = mdnsProtocol == proto,
+                                            onClick = { mdnsProtocol = proto },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = idx,
+                                                count = RootTransportProtocol.entries.size
+                                            )
+                                        ) {
+                                            Text(proto.label)
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
                                 OutlinedTextField(
                                     value = mdnsHostName,
                                     onValueChange = { mdnsHostName = it },
@@ -264,18 +288,41 @@ fun SettingsPage(
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = mdnsPortText,
-                                    onValueChange = { mdnsPortText = it.filter(Char::isDigit) },
-                                    label = { Text("服务端口（1024–65535）") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                if (mdnsProtocol == RootTransportProtocol.FTP) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = mdnsPortText,
+                                        onValueChange = { mdnsPortText = it.filter(Char::isDigit) },
+                                        label = { Text("服务端口（1024–65535）") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
 
                             RootMappingMode.FIXED_IP -> {
+                                Text(
+                                    text = "传输协议",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    RootTransportProtocol.entries.forEachIndexed { idx, proto ->
+                                        SegmentedButton(
+                                            selected = fixedIpProtocol == proto,
+                                            onClick = { fixedIpProtocol = proto },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = idx,
+                                                count = RootTransportProtocol.entries.size
+                                            )
+                                        ) {
+                                            Text(proto.label)
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
                                 OutlinedTextField(
                                     value = fixedIpText,
                                     onValueChange = { fixedIpText = it },
@@ -283,22 +330,24 @@ fun SettingsPage(
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = fixedIpPortText,
-                                    onValueChange = { fixedIpPortText = it.filter(Char::isDigit) },
-                                    label = { Text("服务端口（1024–65535）") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                SwitchRow(
-                                    title = "转发默认 21 端口",
-                                    subtitle = "开启后可直接输入 ftp://固定IP 访问，无需附加端口号",
-                                    checked = fixedIpForward21,
-                                    onCheckedChange = { fixedIpForward21 = it }
-                                )
+                                if (fixedIpProtocol == RootTransportProtocol.FTP) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = fixedIpPortText,
+                                        onValueChange = { fixedIpPortText = it.filter(Char::isDigit) },
+                                        label = { Text("服务端口（1024–65535）") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    SwitchRow(
+                                        title = "转发默认 21 端口",
+                                        subtitle = "开启后可直接输入 ftp://固定IP 访问，无需附加端口号",
+                                        checked = fixedIpForward21,
+                                        onCheckedChange = { fixedIpForward21 = it }
+                                    )
+                                }
                             }
                         }
 
@@ -312,7 +361,7 @@ fun SettingsPage(
                                 onClick = {
                                     val mPort = mdnsPortText.toIntOrNull()
                                     val fPort = fixedIpPortText.toIntOrNull()
-                                    if (selectedRootMapping == RootMappingMode.MDNS && (mPort == null || mPort !in 1024..65535)) {
+                                    if (selectedRootMapping == RootMappingMode.MDNS && mdnsProtocol == RootTransportProtocol.FTP && (mPort == null || mPort !in 1024..65535)) {
                                         Toast.makeText(context, "mDNS 端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
                                         return@Button
                                     }
@@ -322,7 +371,7 @@ fun SettingsPage(
                                             Toast.makeText(context, "请输入合法的 IPv4 地址", Toast.LENGTH_SHORT).show()
                                             return@Button
                                         }
-                                        if (fPort == null || fPort !in 1024..65535) {
+                                        if (fixedIpProtocol == RootTransportProtocol.FTP && (fPort == null || fPort !in 1024..65535)) {
                                             Toast.makeText(context, "服务端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
                                             return@Button
                                         }
@@ -334,9 +383,11 @@ fun SettingsPage(
                                             smbForwardPort445 = smbForward445,
                                             mdnsHostName = mdnsHostName.trim(),
                                             mdnsPort = mPort ?: settings.mdnsPort,
+                                            mdnsProtocol = mdnsProtocol,
                                             fixedIpAddress = fixedIpText.trim(),
                                             fixedIpPort = fPort ?: settings.fixedIpPort,
-                                            fixedIpForwardPort21 = fixedIpForward21
+                                            fixedIpForwardPort21 = fixedIpForward21,
+                                            fixedIpProtocol = fixedIpProtocol
                                         )
                                         Toast.makeText(context, "映射方式已应用", Toast.LENGTH_SHORT).show()
                                     }

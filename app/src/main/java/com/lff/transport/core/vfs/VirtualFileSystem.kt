@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import androidx.documentfile.provider.DocumentFile
+import com.lff.transport.core.log.AppLogger
 import com.lff.transport.core.root.RootShellHelper
+import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
 import com.topjohnwu.superuser.Shell
@@ -34,12 +36,21 @@ data class VfsEntry(
 class VirtualFileSystem(
     private val context: Context,
     private val nodesProvider: () -> List<VirtualNode>,
-    private val readOnly: Boolean,
-    private val quickAccessAlwaysWritable: Boolean = false,
+    private val settingsProvider: () -> AppSettings,
     private val allowRootRead: Boolean
 ) {
+    companion object {
+        private const val TAG = "VirtualFS"
+    }
+
     private val currentNodes: List<VirtualNode>
         get() = nodesProvider()
+
+    private val readOnly: Boolean
+        get() = settingsProvider().readOnly
+
+    private val quickAccessAlwaysWritable: Boolean
+        get() = settingsProvider().quickAccessAlwaysWritable
 
     private sealed class ResolvedTarget {
         data class VirtualDir(val node: VirtualNode?, val virtualPath: String) : ResolvedTarget()
@@ -178,9 +189,14 @@ class VirtualFileSystem(
         if (target.relativeSegments.isEmpty()) return null
 
         val realFile = resolveRealFile(target)
-        if (realFile != null && canUseDirectFileApi(realFile.parentFile)) {
-            realFile.parentFile?.mkdirs()
-            return FileOutputStream(realFile, append)
+        if (realFile != null) {
+            val directStream = runCatching {
+                realFile.parentFile?.mkdirs()
+                FileOutputStream(realFile, append)
+            }.onFailure { err ->
+                AppLogger.warn(TAG, "直接写入失败 (${realFile.absolutePath}): ${err.message}")
+            }.getOrNull()
+            if (directStream != null) return directStream
         }
 
         val parentTarget = target.copy(
@@ -202,8 +218,9 @@ class VirtualFileSystem(
         if (target.relativeSegments.isEmpty()) return false
 
         val realFile = resolveRealFile(target)
-        if (realFile != null && canUseDirectFileApi(realFile.parentFile)) {
-            return realFile.mkdirs()
+        if (realFile != null) {
+            val ok = runCatching { realFile.exists() || realFile.mkdirs() }.getOrDefault(false)
+            if (ok) return true
         }
 
         val parentTarget = target.copy(
@@ -221,8 +238,9 @@ class VirtualFileSystem(
         if (target.relativeSegments.isEmpty()) return false
 
         val realFile = resolveRealFile(target)
-        if (realFile != null && realFile.exists() && canUseDirectFileApi(realFile.parentFile)) {
-            return realFile.deleteRecursively()
+        if (realFile != null && realFile.exists()) {
+            val deleted = runCatching { realFile.deleteRecursively() }.getOrDefault(false)
+            if (deleted) return true
         }
         val docFile = resolveDocumentFile(target) ?: return false
         return docFile.delete()
@@ -236,8 +254,9 @@ class VirtualFileSystem(
 
         val fromReal = resolveRealFile(fromTarget)
         val toReal = resolveRealFile(toTarget)
-        if (fromReal != null && toReal != null && fromReal.exists() && canUseDirectFileApi(fromReal.parentFile)) {
-            return fromReal.renameTo(toReal)
+        if (fromReal != null && toReal != null && fromReal.exists()) {
+            val renamed = runCatching { fromReal.renameTo(toReal) }.getOrDefault(false)
+            if (renamed) return true
         }
         if (fromTarget.mountNode.id == toTarget.mountNode.id &&
             fromTarget.relativeSegments.dropLast(1) == toTarget.relativeSegments.dropLast(1)

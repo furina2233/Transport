@@ -91,8 +91,11 @@ class TransportForegroundService : Service() {
     private var hotspotReceiver: BroadcastReceiver? = null
     private var guardJob: Job? = null
     private var treeSyncJob: Job? = null
+    private var settingsSyncJob: Job? = null
     @Volatile
     private var liveNodes: List<com.lff.transport.data.model.VirtualNode> = emptyList()
+    @Volatile
+    private var liveSettings: AppSettings = AppSettings()
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var currentSettings: AppSettings = AppSettings()
@@ -130,13 +133,33 @@ class TransportForegroundService : Service() {
             val settings = settingsRepo.getSnapshot()
             val nodes = treeRepo.getNodesSnapshot()
             liveNodes = nodes
+            liveSettings = settings
             currentSettings = settings
 
-            // 持续订阅目录树变更，使配置页增删改在服务运行期实时生效
+            // 持续订阅目录树与设置变更，使只读切换、目录增删改在服务运行期实时生效
             treeSyncJob?.cancel()
             treeSyncJob = serviceScope.launch {
                 treeRepo.nodesFlow.collect { latest ->
+                    val changed = latest != liveNodes
                     liveNodes = latest
+                    if (changed) {
+                        currentEngine?.onConfigChanged(liveSettings, liveNodes)
+                    }
+                }
+            }
+            settingsSyncJob?.cancel()
+            settingsSyncJob = serviceScope.launch {
+                settingsRepo.settingsFlow.collect { latest ->
+                    val needReload = latest.readOnly != liveSettings.readOnly ||
+                        latest.quickAccessAlwaysWritable != liveSettings.quickAccessAlwaysWritable ||
+                        latest.allowAnonymous != liveSettings.allowAnonymous ||
+                        latest.username != liveSettings.username ||
+                        latest.password != liveSettings.password
+                    liveSettings = latest
+                    currentSettings = latest
+                    if (needReload) {
+                        currentEngine?.onConfigChanged(liveSettings, liveNodes)
+                    }
                 }
             }
 
@@ -165,11 +188,12 @@ class TransportForegroundService : Service() {
             }
 
             val nodesProvider: () -> List<com.lff.transport.data.model.VirtualNode> = { liveNodes }
+            val settingsProvider: () -> AppSettings = { liveSettings }
             val engine: ShareEngine = when (settings.runMode) {
                 RunMode.NORMAL -> NormalFtpEngine(
                     context = applicationContext,
                     hotspot = hotspot,
-                    settings = settings,
+                    settingsProvider = settingsProvider,
                     nodesProvider = nodesProvider,
                     onClientCountChanged = onClientChanged,
                     onActivity = onActivity
@@ -179,14 +203,14 @@ class TransportForegroundService : Service() {
                     RootMappingMode.SMB -> SmbRootEngine(
                         context = applicationContext,
                         hotspot = hotspot,
-                        settings = settings,
-                        nodes = nodes
+                        settingsProvider = settingsProvider,
+                        nodesProvider = nodesProvider
                     )
 
                     RootMappingMode.MDNS -> MdnsRootEngine(
                         context = applicationContext,
                         hotspot = hotspot,
-                        settings = settings,
+                        settingsProvider = settingsProvider,
                         nodesProvider = nodesProvider,
                         onClientCountChanged = onClientChanged,
                         onActivity = onActivity
@@ -195,7 +219,7 @@ class TransportForegroundService : Service() {
                     RootMappingMode.FIXED_IP -> FixedIpRootEngine(
                         context = applicationContext,
                         hotspot = hotspot,
-                        settings = settings,
+                        settingsProvider = settingsProvider,
                         nodesProvider = nodesProvider,
                         onClientCountChanged = onClientChanged,
                         onActivity = onActivity
@@ -272,6 +296,8 @@ class TransportForegroundService : Service() {
         guardJob = null
         treeSyncJob?.cancel()
         treeSyncJob = null
+        settingsSyncJob?.cancel()
+        settingsSyncJob = null
         unregisterHotspotReceiver()
         releaseLocks()
 
