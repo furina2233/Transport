@@ -49,7 +49,8 @@ flowchart TD
 - `ui/components/`：浅蓝纸飞机与向心呼吸圆点动画图标、通用弹窗、分段选择卡片。
 - `ui/homepage/`：主页界面与 `HomeViewModel`（`ui/` 下各页面子包统一带 `page` 后缀）。
 - `ui/configpage/`：配置页界面、路径面包屑、文件夹列表与 `ConfigViewModel`。
-- `ui/settingspage/`：设置页界面（运行模式卡片、映射方式卡片、允许所有分区卡片、关于卡片）与 `SettingsViewModel`。
+- `ui/settingspage/`：设置页界面（运行模式、映射方式、自定义端口、传输与安全、连接与保活、外观与通知、运行日志、允许所有分区、关于卡片）与 `SettingsViewModel`。
+- `ui/logpage/`：运行日志独立页面（`LogScreen`、`LogViewModel`），支持日志实时展示与右上角一键保存。
 - `data/model/`：虚拟节点模型（`VirtualNode`）、运行模式枚举、ROOT 映射配置模型。
 - `data/repository/`：配置仓库与虚拟目录树持久化仓库。
 - `core/hotspot/`：热点状态监听、热点网卡识别与 IPv4 提取。
@@ -57,6 +58,7 @@ flowchart TD
 - `core/server/`：统一 `ShareServer` 接口及各模式引擎实现（`FtpShareServer`、`SmbShareServer`、`MdnsShareServer`、`StaticIpShareServer`）。
 - `core/root/`：`libsu` 封装、Root 权限检测、`iptables` / `ndc` / `mount --bind` 命令执行器与清理器。
 - `core/power/`：电池优化状态检查与各手机品牌省电策略跳转路由。
+- `core/log/`：应用内结构化运行日志收集器（环形缓冲 + 文件导出）与端口可用性探测工具。
 - `service/`：`TransportForegroundService` 与通知管理。
 
 ---
@@ -109,11 +111,27 @@ flowchart TD
      - **SMB**：共享名称（默认 `Transport`）、是否启用匿名访问、用户名/密码配置、端口模式（445 透明转发或直接绑定）。
      - **mDNS**：自定义局域网主机名（默认 `transport`，对应 `transport.local`）、服务端口配置。
      - **固定 IP**：目标热点网关 IP（默认 `192.168.43.1`）、传输端口配置（默认 `2121` 或 21 端口转发）。
-3. **允许所有分区卡片**（位于关于卡片之前）：
+3. **自定义端口卡片（常规模式）**：
+   - 仅在常规模式下显示或生效，提供端口号输入（合法范围 `1024–65535`，默认 `2121`）与居中 `应用` 按钮。
+   - 点击 `应用` 时先校验端口范围，再在 IO 协程中通过 `ServerSocket` 尝试绑定检测端口可用性（若目标端口即当前运行中服务所占用的自身端口，则直接视为可用）；不可用时弹窗或提示端口已被占用，可用则持久化保存（若服务运行中则提示重启生效或平滑重启）。
+4. **传输与安全卡片**：
+   - **只读模式**：默认开启；开启后 FTP 的 `VirtualFtpFile` 拒绝写入/删除/建目录/重命名，SMB 配置输出 `read only = yes`。
+   - **访问认证（匿名访问 / 账号密码）**：Windows 文件资源管理器无需安装额外软件即可原生通过匿名或弹窗账号密码访问 FTP，并原生支持账号密码访问 SMB（Windows 10/11 默认限制不安全 SMB 匿名访客登录，卡片内提示 SMB 场景建议关闭匿名并启用账号密码）。关闭匿名访问时可配置用户名与密码（本地安全存储）。
+   - **文件名编码兼容**：提供 `UTF-8`（默认）与 `GBK` 切换，控制 FTP 服务端控制通道字符集，兼容不同 Windows 客户端的中文目录编码。
+5. **连接与保活卡片**：
+   - **息屏防断流**：开关控制服务运行时是否持有 `WifiManager.WifiLock` 与 `PowerManager.PARTIAL_WAKE_LOCK`。
+   - **空闲自动停止**：提供 `关闭` / `15分钟` / `30分钟` / `60分钟` 选项；服务运行期间记录最后一次协议交互或文件传输时间戳，超过阈值且无活跃传输时自动停服并更新通知与主页状态。
+6. **外观与通知卡片**：
+   - **主题模式**：支持 `跟随系统` / `浅色` / `深色` 切换（可选动态取色开关）。
+   - **通知栏设置**：控制是否在常驻通知中展示连接状态与快捷操作（一键复制映射地址、停止服务）。
+7. **运行日志卡片**：
+   - **查看运行日志**：点击通过 Navigation Compose 跳转至独立页面 `ui/logpage/LogScreen`（隐藏底部导航栏，顶部栏含返回按钮与右上角**保存日志**按钮），实时展示服务启停、热点状态、客户端连接/错误及 ROOT 命令日志。
+   - **日志保存位置**：显示当前保存目录，点击呼出系统文件夹选择器（`OpenDocumentTree`）并持久化 URI 权限；点击日志页右上角保存按钮时，将日志以时间戳命名（如 `transport-log-yyyyMMdd-HHmmss.txt`）写入该目录，未自定义时默认写入应用外部文档目录。
+8. **允许所有分区卡片**（位于关于卡片之前）：
    - 包含标题 `允许所有分区`、说明文字及 Material 3 `Switch` 开关。
    - **权限与禁用策略**：非 ROOT 环境下受 Android 沙盒与 SELinux 限制无法访问 `/system`、`/data` 等非共享存储分区，因此**仅在 ROOT 模式下可用**；常规模式下禁用该卡片（视觉置灰、开关不可点击，并提示“仅 ROOT 模式下可用”），从 ROOT 模式切回常规模式时自动关闭并禁用。
    - 开启后，配置页的“添加要映射的文件夹”开放全分区目录浏览（从 `/` 起可选任意分区），并在服务映射时通过 ROOT 权限挂载或读取对应分区路径。
-4. **关于卡片**：
+9. **关于卡片**：
    - 展示应用版本号（`BuildConfig.VERSION_NAME`）与构建时间（北京时间 `yyyy-MM-dd HH:mm:ss`）。
    - 在 `app/build.gradle.kts` 中通过 `ZonedDateTime.now(ZoneId.of("Asia/Shanghai"))` 生成 `buildConfigField("String", "BUILD_TIME_CST", ...)` 自动注入。
 
