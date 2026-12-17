@@ -278,8 +278,18 @@ class FtpShareServer(
                             }
 
                             "LIST", "NLST", "MLSD" -> {
-                                val cleanedArg = arg.trim().let {
-                                    if (it.startsWith("-")) it.substringAfter(' ', "") else it
+                                val cleanedArg = arg.trim().let { rawArg ->
+                                    val withoutFlags = if (rawArg.startsWith("-")) {
+                                        rawArg.substringAfter(' ', "").trim()
+                                    } else {
+                                        rawArg
+                                    }
+                                    // 兼容 Windows 客户端可能发送 LIST * / LIST *.* 通配符
+                                    if (withoutFlags == "*" || withoutFlags == "*.*" || withoutFlags == ".") {
+                                        ""
+                                    } else {
+                                        withoutFlags
+                                    }
                                 }
                                 val targetPath = if (cleanedArg.isBlank()) cwd else vfs.normalizePath(cwd, cleanedArg)
                                 val entries = vfs.listEntries(targetPath)

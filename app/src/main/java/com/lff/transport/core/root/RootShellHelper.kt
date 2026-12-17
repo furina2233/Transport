@@ -40,9 +40,10 @@ object RootShellHelper {
     /**
      * 通过 ROOT 权限列举指定路径下的子目录名称（用于“允许所有分区”目录选择器）
      */
-    suspend fun listSubDirectories(dirPath: String): List<String> = withContext(Dispatchers.IO) {
+    suspend fun listSubDirectories(dirPath: String, showHidden: Boolean = false): List<String> = withContext(Dispatchers.IO) {
         val escaped = escapeSingleQuotes(dirPath)
-        val cmd = "ls -1Ap '$escaped' 2>/dev/null"
+        val flags = if (showHidden) "-1Ap" else "-1p"
+        val cmd = "ls $flags '$escaped' 2>/dev/null"
         val result = Shell.cmd(cmd).exec()
         if (!result.isSuccess) return@withContext emptyList()
         result.out

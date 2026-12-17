@@ -1,6 +1,7 @@
 package com.lff.transport.ui.configpage
 
 import android.content.Intent
+import android.os.Environment
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,7 +33,9 @@ import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -58,8 +61,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lff.transport.core.hotspot.HotspotMonitor
+import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.root.RootShellHelper
 import com.lff.transport.core.vfs.PathResolver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.RootMappingMode
 import com.lff.transport.data.model.RunMode
@@ -91,7 +98,7 @@ fun ConfigPage(
     var newFolderName by remember { mutableStateOf("") }
     var renamingNode by remember { mutableStateOf<VirtualNode?>(null) }
     var renameText by remember { mutableStateOf("") }
-    var showRootPickerDialog by remember { mutableStateOf(false) }
+    var showBuiltInPickerDialog by remember { mutableStateOf(false) }
 
     val nodeById = remember(nodes) { nodes.associateBy { it.id } }
 
@@ -201,8 +208,10 @@ fun ConfigPage(
                             },
                             onClick = {
                                 showAddMenu = false
-                                if (settings.runMode == RunMode.ROOT && settings.allowAllPartitions) {
-                                    showRootPickerDialog = true
+                                val useRootAllPartitions = settings.runMode == RunMode.ROOT && settings.allowAllPartitions
+                                if (useRootAllPartitions || BatteryOptimizationHelper.hasAllFilesAccess()) {
+                                    // 使用内置目录选择器，绕开系统 SAF 禁用 Download/根目录/隐藏目录的限制
+                                    showBuiltInPickerDialog = true
                                 } else {
                                     folderPickerLauncher.launch(null)
                                 }
@@ -368,17 +377,19 @@ fun ConfigPage(
         )
     }
 
-    // ROOT 模式且开启“允许所有分区”时的全分区目录选择器
-    if (showRootPickerDialog) {
-        RootDirectoryPickerDialog(
-            onDismiss = { showRootPickerDialog = false },
+    // 内置目录选择器（支持全部分区或管理所有文件权限下的完整外部存储，含隐藏文件夹显示开关）
+    if (showBuiltInPickerDialog) {
+        val isRootAllPartitions = settings.runMode == RunMode.ROOT && settings.allowAllPartitions
+        BuiltInDirectoryPickerDialog(
+            isRootAllPartitions = isRootAllPartitions,
+            onDismiss = { showBuiltInPickerDialog = false },
             onUseSystemPicker = {
-                showRootPickerDialog = false
+                showBuiltInPickerDialog = false
                 folderPickerLauncher.launch(null)
             },
             onSelectDirectory = { path ->
-                showRootPickerDialog = false
-                val displayName = path.trimEnd('/').substringAfterLast('/').ifBlank { "root" }
+                showBuiltInPickerDialog = false
+                val displayName = path.trimEnd('/').substringAfterLast('/').ifBlank { "存储根目录" }
                 scope.launch {
                     treeRepository.addMappedFolder(
                         parentId = currentDirId,
@@ -478,38 +489,61 @@ private fun FolderItemRow(
 }
 
 /**
- * 全分区目录浏览器弹窗（基于 ROOT Shell 浏览 `/` 起的全部目录）
+ * 应用内置目录选择器：支持自由选择根目录、Download 及隐藏文件夹，规避系统 SAF 限制
  */
 @Composable
-private fun RootDirectoryPickerDialog(
+private fun BuiltInDirectoryPickerDialog(
+    isRootAllPartitions: Boolean,
     onDismiss: () -> Unit,
     onUseSystemPicker: () -> Unit,
     onSelectDirectory: (String) -> Unit
 ) {
-    var currentPath by remember { mutableStateOf("/") }
+    val rootBoundary = remember(isRootAllPartitions) {
+        if (isRootAllPartitions) "/" else Environment.getExternalStorageDirectory().absolutePath
+    }
+    var currentPath by remember(rootBoundary) { mutableStateOf(rootBoundary) }
+    var showHidden by remember { mutableStateOf(true) }
     var subDirs by remember { mutableStateOf<List<String>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(currentPath) {
+    LaunchedEffect(currentPath, showHidden, isRootAllPartitions) {
         isLoading = true
-        subDirs = RootShellHelper.listSubDirectories(currentPath)
+        subDirs = if (isRootAllPartitions) {
+            RootShellHelper.listSubDirectories(currentPath, showHidden = showHidden)
+        } else {
+            withContext(Dispatchers.IO) {
+                val dir = File(currentPath)
+                dir.listFiles()
+                    ?.asSequence()
+                    ?.filter { it.isDirectory }
+                    ?.map { it.name }
+                    ?.filter { showHidden || !it.startsWith(".") }
+                    ?.sortedBy { it.lowercase() }
+                    ?.toList()
+                    ?: emptyList()
+            }
+        }
         isLoading = false
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择全分区目录") },
+        title = { Text(if (isRootAllPartitions) "选择全分区目录" else "选择要映射的文件夹") },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (currentPath != "/") {
+                    if (currentPath != rootBoundary) {
                         IconButton(
                             onClick = {
                                 val parent = currentPath.trimEnd('/').substringBeforeLast('/')
-                                currentPath = parent.ifBlank { "/" }
+                                currentPath = when {
+                                    isRootAllPartitions -> parent.ifBlank { "/" }
+                                    parent.length < rootBoundary.length -> rootBoundary
+                                    else -> parent
+                                }
                             },
                             modifier = Modifier.size(32.dp)
                         ) {
@@ -525,12 +559,33 @@ private fun RootDirectoryPickerDialog(
                             .horizontalScroll(rememberScrollState())
                     )
                 }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showHidden = !showHidden }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = showHidden,
+                        onCheckedChange = { showHidden = it },
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "显示隐藏文件夹",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                 if (isLoading) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp),
+                            .height(200.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text("正在读取目录...", style = MaterialTheme.typography.bodySmall)
@@ -539,16 +594,16 @@ private fun RootDirectoryPickerDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp),
+                            .height(200.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("无子目录", style = MaterialTheme.typography.bodySmall)
+                        Text("无子目录，可直接点击“选择当前目录”", style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 260.dp)
+                            .heightIn(max = 280.dp)
                     ) {
                         items(subDirs) { dirName ->
                             Row(
@@ -558,10 +613,10 @@ private fun RootDirectoryPickerDialog(
                                         currentPath = if (currentPath == "/") {
                                             "/$dirName"
                                         } else {
-                                            "$currentPath/$dirName"
+                                            "${currentPath.trimEnd('/')}/$dirName"
                                         }
                                     }
-                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    .padding(vertical = 9.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
