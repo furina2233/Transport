@@ -1,12 +1,17 @@
-# Add project specific R8 rules here.
-# AGP will combine all keep rule files in src/main/keepRules to pass to R8
-#
-# For more details, see
-#   https://d.android.com/r/tools/r8/keep-rules
+# R8 混淆与优化保留规则
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# 保留 Kotlinx Serialization 序列化数据模型与枚举
+-keepattributes *Annotation*, InnerClasses
+-keep class com.lff.transport.data.model.** { *; }
+-keepclassmembers class * {
+    @kotlinx.serialization.Serializable <fields>;
+}
+
+# 保留 JmDNS 广播相关类并忽略可选日志框架告警
+-keep class javax.jmdns.** { *; }
+-dontwarn javax.jmdns.**
+-dontwarn org.slf4j.**
+
+# 保留 libsu 壳实现类
+-keep class com.topjohnwu.superuser.** { *; }
+-dontwarn com.topjohnwu.superuser.**
