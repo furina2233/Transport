@@ -41,6 +41,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -74,20 +76,17 @@ private const val ROUTE_LOG = "log"
 private const val ROUTE_LICENSE = "license"
 
 class MainActivity : ComponentActivity() {
-    private val pendingShareIntent = mutableStateOf<Intent?>(null)
+    private val navigateToConfigSignal = mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (QuickAccessHelper.isShareIntent(intent)) {
-            pendingShareIntent.value = Intent(intent)
+            processIncomingShareIntent(Intent(intent))
             intent.action = null
         }
         setContent {
-            TransportAppRoot(
-                incomingShareIntent = pendingShareIntent.value,
-                onShareIntentConsumed = { pendingShareIntent.value = null }
-            )
+            TransportAppRoot(navigateToConfigSignal = navigateToConfigSignal.value)
         }
     }
 
@@ -95,16 +94,40 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (QuickAccessHelper.isShareIntent(intent)) {
-            pendingShareIntent.value = Intent(intent)
+            processIncomingShareIntent(Intent(intent))
             intent.action = null
+        }
+    }
+
+    /**
+     * 在 Activity 生命周期协程中独立执行分享文件复制，避免被 Compose 重组取消
+     */
+    private fun processIncomingShareIntent(shareIntent: Intent) {
+        val treeRepo = VirtualTreeRepository(applicationContext)
+        lifecycleScope.launch {
+            QuickAccessHelper.handleSharedIntent(this@MainActivity, shareIntent, treeRepo)
+                .onSuccess { count ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        "已复制 $count 个文件到快速访问文件夹 Transport",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    navigateToConfigSignal.value += 1
+                }
+                .onFailure { err ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        err.message ?: "处理分享文件失败",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
         }
     }
 }
 
 @Composable
 private fun TransportAppRoot(
-    incomingShareIntent: Intent?,
-    onShareIntentConsumed: () -> Unit
+    navigateToConfigSignal: Int
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -154,32 +177,17 @@ private fun TransportAppRoot(
         val currentRoute = navBackStackEntry?.destination?.route
         val showBottomBar = currentRoute != ROUTE_LOG && currentRoute != ROUTE_LICENSE
 
-        // 处理从系统分享面板传入的文件：自动在根位置创建快速访问文件夹并复制文件
-        LaunchedEffect(incomingShareIntent) {
-            val shareIntent = incomingShareIntent ?: return@LaunchedEffect
-            onShareIntentConsumed()
-            QuickAccessHelper.handleSharedIntent(context, shareIntent, treeRepo)
-                .onSuccess { count ->
-                    Toast.makeText(
-                        context,
-                        "已复制 $count 个文件到快速访问文件夹 Transport",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    navController.navigate(MainTab.CONFIG.route) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
-                        }
-                        launchSingleTop = true
-                        restoreState = true
+        // 分享文件处理完成后自动切到配置页展示快速访问文件夹
+        LaunchedEffect(navigateToConfigSignal) {
+            if (navigateToConfigSignal > 0) {
+                navController.navigate(MainTab.CONFIG.route) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
                     }
+                    launchSingleTop = true
+                    restoreState = true
                 }
-                .onFailure { err ->
-                    Toast.makeText(
-                        context,
-                        err.message ?: "处理分享文件失败",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+            }
         }
 
         Scaffold(

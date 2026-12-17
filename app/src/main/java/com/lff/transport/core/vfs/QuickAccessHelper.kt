@@ -70,14 +70,25 @@ object QuickAccessHelper {
             for (uri in uris) {
                 val displayName = resolveDisplayName(context, uri)
                 val destFile = resolveUniqueFile(targetDir, displayName)
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        input.copyTo(output, bufferSize = 64 * 1024)
-                        output.flush()
+                val copied = runCatching {
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: error("无法打开分享文件输入流: $uri")
+                    input.use { src ->
+                        FileOutputStream(destFile).use { output ->
+                            src.copyTo(output, bufferSize = 64 * 1024)
+                            output.flush()
+                        }
                     }
+                    true
+                }.onFailure { err ->
+                    runCatching { if (destFile.exists()) destFile.delete() }
+                    AppLogger.error(TAG, "复制分享文件失败 ($displayName): ${err.message}")
+                }.getOrDefault(false)
+
+                if (copied) {
                     copiedCount++
-                    AppLogger.info(TAG, "已复制分享文件到快速访问目录: ${destFile.name}")
-                } ?: AppLogger.warn(TAG, "无法读取分享文件流: $uri")
+                    AppLogger.info(TAG, "已复制分享文件到快速访问目录: ${destFile.name} (${destFile.length()} bytes)")
+                }
             }
 
             if (copiedCount == 0) {
@@ -88,7 +99,7 @@ object QuickAccessHelper {
     }
 
     private fun extractSharedUris(intent: Intent): List<Uri> {
-        val result = mutableListOf<Uri>()
+        val result = linkedSetOf<Uri>()
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -110,7 +121,14 @@ object QuickAccessHelper {
                 if (list != null) result.addAll(list)
             }
         }
-        return result
+        // 兼容部分相册/应用将分享文件 URI 放在 ClipData 中的情况
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { result += it }
+            }
+        }
+        return result.toList()
     }
 
     private fun resolveDisplayName(context: Context, uri: Uri): String {
