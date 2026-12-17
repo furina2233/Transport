@@ -49,9 +49,6 @@ class VirtualFileSystem(
     private val readOnly: Boolean
         get() = settingsProvider().readOnly
 
-    private val quickAccessAlwaysWritable: Boolean
-        get() = settingsProvider().quickAccessAlwaysWritable
-
     private sealed class ResolvedTarget {
         data class VirtualDir(val node: VirtualNode?, val virtualPath: String) : ResolvedTarget()
         data class MappedTarget(
@@ -79,7 +76,7 @@ class VirtualFileSystem(
     }
 
     /**
-     * 判断指定虚拟路径是否允许写入（只读模式下，若开启“快速访问文件夹始终可写”则放行快速访问目录）
+     * 判断指定虚拟路径是否允许写入
      */
     fun isPathWritable(virtualPath: String): Boolean {
         val norm = normalizePath("/", virtualPath)
@@ -87,13 +84,7 @@ class VirtualFileSystem(
         return isMountWritable(target.mountNode)
     }
 
-    private fun isMountWritable(node: VirtualNode): Boolean {
-        if (!node.isRealMapping) return false
-        if (!readOnly) return true
-        val isQuickAccess = node.type == VirtualNodeType.QUICK_ACCESS_DIR ||
-            node.realPath == QuickAccessHelper.QUICK_ACCESS_PATH
-        return quickAccessAlwaysWritable && isQuickAccess
-    }
+    private fun isMountWritable(node: VirtualNode): Boolean = !readOnly && node.isRealMapping
     fun getEntry(virtualPath: String): VfsEntry? {
         val norm = normalizePath("/", virtualPath)
         return when (val target = resolveTarget(norm)) {
