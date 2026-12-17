@@ -185,6 +185,7 @@ fun SettingsPage(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Button(
+                            enabled = selectedRunMode != settings.runMode,
                             onClick = {
                                 scope.launch {
                                     if (selectedRunMode == RunMode.NORMAL) {
@@ -377,11 +378,32 @@ fun SettingsPage(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
+                        val hasRootMappingChanges = selectedRootMapping != settings.rootMappingMode ||
+                            when (selectedRootMapping) {
+                                RootMappingMode.SMB ->
+                                    smbShareName.trim() != settings.smbShareName ||
+                                        smbForward445 != settings.smbForwardPort445
+
+                                RootMappingMode.MDNS ->
+                                    mdnsProtocol != settings.mdnsProtocol ||
+                                        mdnsHostName.trim() != settings.mdnsHostName ||
+                                        (mdnsProtocol == RootTransportProtocol.FTP &&
+                                            mdnsPortText.toIntOrNull() != settings.mdnsPort)
+
+                                RootMappingMode.FIXED_IP ->
+                                    fixedIpProtocol != settings.fixedIpProtocol ||
+                                        fixedIpText.trim() != settings.fixedIpAddress ||
+                                        (fixedIpProtocol == RootTransportProtocol.FTP &&
+                                            (fixedIpPortText.toIntOrNull() != settings.fixedIpPort ||
+                                                fixedIpForward21 != settings.fixedIpForwardPort21))
+                            }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Button(
+                                enabled = hasRootMappingChanges,
                                 onClick = {
                                     val mPort = mdnsPortText.toIntOrNull()
                                     val fPort = fixedIpPortText.toIntOrNull()
@@ -442,6 +464,7 @@ fun SettingsPage(
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Button(
+                                enabled = ftpPortText.isNotBlank() && ftpPortText.toIntOrNull() != settings.ftpPort,
                                 onClick = {
                                     val port = ftpPortText.toIntOrNull()
                                     if (port == null) {
@@ -518,6 +541,7 @@ fun SettingsPage(
                             horizontalArrangement = Arrangement.End
                         ) {
                             TextButton(
+                                enabled = usernameText.trim() != settings.username || passwordText != settings.password,
                                 onClick = {
                                     scope.launch {
                                         settingsRepository.updateAuth(
