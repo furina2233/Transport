@@ -33,7 +33,7 @@ class NormalFtpEngine(
     private val context: Context,
     private val hotspot: HotspotInfo,
     private val settings: AppSettings,
-    private val nodes: List<VirtualNode>,
+    private val nodesProvider: () -> List<VirtualNode>,
     private val onClientCountChanged: (Int) -> Unit,
     private val onActivity: () -> Unit
 ) : ShareEngine {
@@ -47,7 +47,7 @@ class NormalFtpEngine(
         runCatching {
             val vfs = VirtualFileSystem(
                 context = context,
-                nodes = nodes,
+                nodesProvider = nodesProvider,
                 readOnly = settings.readOnly,
                 allowRootRead = false
             )
@@ -77,7 +77,7 @@ class MdnsRootEngine(
     private val context: Context,
     private val hotspot: HotspotInfo,
     private val settings: AppSettings,
-    private val nodes: List<VirtualNode>,
+    private val nodesProvider: () -> List<VirtualNode>,
     private val onClientCountChanged: (Int) -> Unit,
     private val onActivity: () -> Unit
 ) : ShareEngine {
@@ -122,7 +122,7 @@ class MdnsRootEngine(
 
             val vfs = VirtualFileSystem(
                 context = context,
-                nodes = nodes,
+                nodesProvider = nodesProvider,
                 readOnly = settings.readOnly,
                 allowRootRead = settings.allowAllPartitions
             )
@@ -184,7 +184,7 @@ class FixedIpRootEngine(
     private val context: Context,
     private val hotspot: HotspotInfo,
     private val settings: AppSettings,
-    private val nodes: List<VirtualNode>,
+    private val nodesProvider: () -> List<VirtualNode>,
     private val onClientCountChanged: (Int) -> Unit,
     private val onActivity: () -> Unit
 ) : ShareEngine {
@@ -194,6 +194,7 @@ class FixedIpRootEngine(
 
     private var ftpServer: FtpShareServer? = null
     private var port21Forwarded = false
+    private var fixedIpAdded = false
 
     private val targetIp = settings.fixedIpAddress.trim().ifBlank { "192.168.43.1" }
     override val activePort: Int = settings.fixedIpPort
@@ -214,25 +215,25 @@ class FixedIpRootEngine(
             if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) {
                 error("固定 IP 地址格式无效: $targetIp")
             }
-            val subnet = "${parts[0]}.${parts[1]}.${parts[2]}"
             val escIface = RootShellHelper.escapeSingleQuotes(iface)
 
-            // 读取 Android netd 的 local_network 路由表号并同步配置静态网关
+            // 保留热点原网关地址避免已连设备断网，在热点接口无损叠加 /32 固定 IP 并放行访问
             val setupScript = """
-                LOCAL_TABLE=${'$'}(awk '${'$'}2=="local_network" {print ${'$'}1}' /data/misc/net/rt_tables 2>/dev/null)
-                if [ -z "${'$'}LOCAL_TABLE" ]; then LOCAL_TABLE=99; fi
-                ndc interface clearaddrs '$escIface' 2>/dev/null
-                ndc interface setcfg '$escIface' $targetIp 24 up 2>/dev/null || ip addr replace $targetIp/24 brd + dev '$escIface'
-                ip route replace $subnet.0/24 dev '$escIface' table ${'$'}LOCAL_TABLE 2>/dev/null
-                ndc network route add ${'$'}LOCAL_TABLE '$escIface' $subnet.0/24 2>/dev/null || true
+                ip addr replace $targetIp/32 dev '$escIface'
+                ip route replace local $targetIp/32 dev '$escIface' table local 2>/dev/null || true
+                iptables -C INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || iptables -I INPUT -i '$escIface' -d $targetIp -j ACCEPT
             """.trimIndent()
 
             val res = RootShellHelper.exec(setupScript)
-            AppLogger.info(TAG, "固定热点 IP 已应用 ($iface -> $targetIp, exit=${res.code})")
+            if (!res.isSuccess) {
+                error("配置固定 IP 失败，请检查运行日志")
+            }
+            fixedIpAdded = true
+            AppLogger.info(TAG, "已无损绑定固定热点 IP ($iface += $targetIp/32)")
 
             val vfs = VirtualFileSystem(
                 context = context,
-                nodes = nodes,
+                nodesProvider = nodesProvider,
                 readOnly = settings.readOnly,
                 allowRootRead = settings.allowAllPartitions
             )
@@ -249,7 +250,7 @@ class FixedIpRootEngine(
 
             if (settings.fixedIpForwardPort21 && settings.fixedIpPort != 21) {
                 val fwd = RootShellHelper.exec(
-                    "iptables -t nat -A PREROUTING -i '$escIface' -p tcp --dport 21 -j REDIRECT --to-ports ${settings.fixedIpPort}"
+                    "iptables -t nat -A PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${settings.fixedIpPort}"
                 )
                 port21Forwarded = fwd.isSuccess
                 if (port21Forwarded) {
@@ -264,12 +265,21 @@ class FixedIpRootEngine(
     override suspend fun stop() = withContext(Dispatchers.IO) {
         ftpServer?.stop()
         ftpServer = null
-        if (port21Forwarded && hotspot.interfaceName.isNotBlank()) {
+        if (hotspot.interfaceName.isNotBlank()) {
             val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
-            RootShellHelper.exec(
-                "iptables -t nat -D PREROUTING -i '$escIface' -p tcp --dport 21 -j REDIRECT --to-ports ${settings.fixedIpPort} 2>/dev/null"
-            )
-            port21Forwarded = false
+            if (port21Forwarded) {
+                RootShellHelper.exec(
+                    "iptables -t nat -D PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${settings.fixedIpPort} 2>/dev/null"
+                )
+                port21Forwarded = false
+            }
+            if (fixedIpAdded && targetIp != hotspot.ipAddress) {
+                RootShellHelper.exec(
+                    "iptables -D INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || true",
+                    "ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true"
+                )
+                fixedIpAdded = false
+            }
         }
         AppLogger.info(TAG, "固定 IP 映射已停止")
     }

@@ -8,9 +8,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,7 +73,7 @@ import kotlinx.coroutines.launch
 /**
  * 设置页：包含运行模式、映射方式、自定义端口、传输与安全、连接与保活、外观与通知、运行日志、允许所有分区与关于卡片
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsPage(
     settings: AppSettings,
@@ -126,7 +129,10 @@ fun SettingsPage(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(title = { Text("设置") })
+        TopAppBar(
+            title = { Text("设置") },
+            windowInsets = WindowInsets(0)
+        )
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -496,7 +502,7 @@ fun SettingsPage(
                         fontWeight = FontWeight.Medium
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {

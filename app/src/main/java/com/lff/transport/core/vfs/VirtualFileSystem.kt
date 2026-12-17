@@ -33,11 +33,12 @@ data class VfsEntry(
  */
 class VirtualFileSystem(
     private val context: Context,
-    private val nodes: List<VirtualNode>,
+    private val nodesProvider: () -> List<VirtualNode>,
     private val readOnly: Boolean,
     private val allowRootRead: Boolean
 ) {
-    private val nodeById: Map<String, VirtualNode> = nodes.associateBy { it.id }
+    private val currentNodes: List<VirtualNode>
+        get() = nodesProvider()
 
     private sealed class ResolvedTarget {
         data class VirtualDir(val node: VirtualNode?, val virtualPath: String) : ResolvedTarget()
@@ -87,7 +88,7 @@ class VirtualFileSystem(
         return when (val target = resolveTarget(norm)) {
             is ResolvedTarget.VirtualDir -> {
                 val parentId = target.node?.id
-                nodes.filter { it.parentId == parentId }
+                currentNodes.filter { it.parentId == parentId }
                     .sortedWith(compareBy<VirtualNode> { it.type != VirtualNodeType.VIRTUAL_DIR }.thenBy { it.name.lowercase() })
                     .map { child ->
                         val childPath = if (norm == "/") "/${child.name}" else "$norm/${child.name}"
@@ -238,9 +239,11 @@ class VirtualFileSystem(
         var currentParentId: String? = null
         val consumed = mutableListOf<String>()
 
+        val snapshot = currentNodes
+        val byId = snapshot.associateBy { it.id }
         for (i in segments.indices) {
             val seg = segments[i]
-            val child = nodes.firstOrNull { it.parentId == currentParentId && it.name == seg } ?: return null
+            val child = snapshot.firstOrNull { it.parentId == currentParentId && it.name == seg } ?: return null
             consumed += seg
             if (child.type == VirtualNodeType.MAPPED_DIR) {
                 val mountPath = "/" + consumed.joinToString("/")
@@ -254,7 +257,7 @@ class VirtualFileSystem(
             }
             currentParentId = child.id
         }
-        val dirNode = currentParentId?.let { nodeById[it] }
+        val dirNode = currentParentId?.let { byId[it] }
         return ResolvedTarget.VirtualDir(dirNode, normPath)
     }
 

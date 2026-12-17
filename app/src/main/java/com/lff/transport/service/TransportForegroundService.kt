@@ -90,6 +90,9 @@ class TransportForegroundService : Service() {
     private var currentEngine: ShareEngine? = null
     private var hotspotReceiver: BroadcastReceiver? = null
     private var guardJob: Job? = null
+    private var treeSyncJob: Job? = null
+    @Volatile
+    private var liveNodes: List<com.lff.transport.data.model.VirtualNode> = emptyList()
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var currentSettings: AppSettings = AppSettings()
@@ -126,7 +129,16 @@ class TransportForegroundService : Service() {
             val treeRepo = VirtualTreeRepository(applicationContext)
             val settings = settingsRepo.getSnapshot()
             val nodes = treeRepo.getNodesSnapshot()
+            liveNodes = nodes
             currentSettings = settings
+
+            // 持续订阅目录树变更，使配置页增删改在服务运行期实时生效
+            treeSyncJob?.cancel()
+            treeSyncJob = serviceScope.launch {
+                treeRepo.nodesFlow.collect { latest ->
+                    liveNodes = latest
+                }
+            }
 
             val hotspot = HotspotMonitor.getHotspotInfo(applicationContext)
             if (!hotspot.isEnabled || hotspot.ipAddress.isBlank()) {
@@ -152,12 +164,13 @@ class TransportForegroundService : Service() {
                 lastActivityMs.set(System.currentTimeMillis())
             }
 
+            val nodesProvider: () -> List<com.lff.transport.data.model.VirtualNode> = { liveNodes }
             val engine: ShareEngine = when (settings.runMode) {
                 RunMode.NORMAL -> NormalFtpEngine(
                     context = applicationContext,
                     hotspot = hotspot,
                     settings = settings,
-                    nodes = nodes,
+                    nodesProvider = nodesProvider,
                     onClientCountChanged = onClientChanged,
                     onActivity = onActivity
                 )
@@ -174,7 +187,7 @@ class TransportForegroundService : Service() {
                         context = applicationContext,
                         hotspot = hotspot,
                         settings = settings,
-                        nodes = nodes,
+                        nodesProvider = nodesProvider,
                         onClientCountChanged = onClientChanged,
                         onActivity = onActivity
                     )
@@ -183,7 +196,7 @@ class TransportForegroundService : Service() {
                         context = applicationContext,
                         hotspot = hotspot,
                         settings = settings,
-                        nodes = nodes,
+                        nodesProvider = nodesProvider,
                         onClientCountChanged = onClientChanged,
                         onActivity = onActivity
                     )
@@ -257,6 +270,8 @@ class TransportForegroundService : Service() {
     private fun stopSharingAndSelf(reason: String) {
         guardJob?.cancel()
         guardJob = null
+        treeSyncJob?.cancel()
+        treeSyncJob = null
         unregisterHotspotReceiver()
         releaseLocks()
 
