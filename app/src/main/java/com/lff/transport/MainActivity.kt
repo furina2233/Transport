@@ -132,9 +132,12 @@ private fun TransportAppRoot() {
         val showBottomBar = currentRoute != ROUTE_LOG && currentRoute != ROUTE_LICENSE
 
         Scaffold(
+            containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background,
             bottomBar = {
                 if (showBottomBar) {
-                    NavigationBar {
+                    NavigationBar(
+                        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainer
+                    ) {
                         MainTab.entries.forEach { tab ->
                             val selected = currentRoute == tab.route
                             NavigationBarItem(

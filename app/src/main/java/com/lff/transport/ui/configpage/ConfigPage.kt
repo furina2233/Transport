@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -183,6 +184,9 @@ fun ConfigPage(
         TopAppBar(
             title = { Text("配置") },
             windowInsets = WindowInsets(0),
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background
+            ),
             actions = {
                 Box {
                     IconButton(onClick = { showAddMenu = true }) {
@@ -421,9 +425,9 @@ private fun FolderItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (isVirtual) Modifier.clickable(onClick = onOpen) else Modifier),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp
+        tonalElevation = 0.dp
     ) {
         Row(
             modifier = Modifier

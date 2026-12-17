@@ -60,7 +60,7 @@ fun HomePage(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        // 巨大的圆形启动/停止按钮
+        // 平面风格大尺寸圆形启动/停止按钮
         Surface(
             modifier = Modifier.size(196.dp),
             shape = CircleShape,
@@ -69,16 +69,13 @@ fun HomePage(
             } else {
                 MaterialTheme.colorScheme.surface
             },
-            tonalElevation = if (runtimeState.isRunning) 4.dp else 2.dp,
-            shadowElevation = if (runtimeState.isRunning) 8.dp else 4.dp,
-            border = BorderStroke(
-                width = 2.dp,
-                color = if (runtimeState.isRunning) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant
-                }
-            ),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = if (runtimeState.isRunning) {
+                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+            } else {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            },
             onClick = {
                 if (runtimeState.isRunning) {
                     TransportServiceController.stopService(context)

@@ -18,84 +18,72 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * 浅蓝色纸飞机与外圈向中心呼吸圆点图标
- * @param isAnimating 为 true 时播放向中心收束的循环呼吸动画
+ * 平面风格图标：外侧单圈向中心呼吸圆点 + 中心折纸风格浅蓝纸飞机
+ * @param isAnimating 为 true 时播放单圈圆点向中心收束的循环呼吸动画
  */
 @Composable
 fun PaperPlaneBreathingIcon(
     isAnimating: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "breathing_dots")
+    val transition = rememberInfiniteTransition(label = "flat_breathing_ring")
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            animation = tween(durationMillis = 1600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "inward_phase"
+        label = "inward_ring_phase"
     )
 
-    val planeLight = Color(0xFF81D4FA)
-    val planeMain = Color(0xFF4FC3F7)
-    val planeDeep = Color(0xFF29B6F6)
+    val dotColor = Color(0xFF79B4E2)
+    val planeLeftColor = Color(0xFF64A6DE)
+    val planeRightColor = Color(0xFF4A89C4)
 
     Canvas(modifier = modifier) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         val minDim = size.minDimension
-        val dotCount = 12
+        val dotCount = 10
 
-        // 绘制两层向中心呼吸的圆点环（方向：外 -> 内）
-        val waves = if (isAnimating) listOf(phase, (phase + 0.5f) % 1f) else listOf(0.15f, 0.65f)
-        for (p in waves) {
-            // p 从 0 -> 1 表示圆点由外缘向中心移动
-            val radius = minDim * (0.46f - 0.14f * p)
-            val dotRadius = minDim * (0.028f - 0.008f * p)
-            val alpha = when {
-                !isAnimating -> if (p < 0.5f) 0.45f else 0.8f
-                p < 0.25f -> (p / 0.25f) * 0.85f
-                else -> (1f - (p - 0.25f) / 0.75f) * 0.85f
-            }.coerceIn(0f, 1f)
-
-            for (i in 0 until dotCount) {
-                val angle = (2.0 * PI * i / dotCount) - PI / 2.0
-                val x = cx + (radius * cos(angle)).toFloat()
-                val y = cy + (radius * sin(angle)).toFloat()
-                drawCircle(
-                    color = planeMain.copy(alpha = alpha),
-                    radius = dotRadius,
-                    center = Offset(x, y)
-                )
-            }
+        // 单圈圆点：运行中由外向中心收束呼吸，未运行时静态停留在外圈
+        val p = if (isAnimating) phase else 0f
+        val radius = minDim * (0.41f - 0.10f * p)
+        val dotRadius = minDim * (0.036f - 0.008f * p)
+        val alpha = when {
+            !isAnimating -> 0.92f
+            p < 0.2f -> 0.45f + (p / 0.2f) * 0.5f
+            else -> (1f - (p - 0.2f) / 0.8f).coerceAtLeast(0.15f)
         }
 
-        // 中心浅蓝色纸飞机
+        for (i in 0 until dotCount) {
+            val angle = (2.0 * PI * i / dotCount) - PI / 2.0
+            val x = cx + (radius * cos(angle)).toFloat()
+            val y = cy + (radius * sin(angle)).toFloat()
+            drawCircle(
+                color = dotColor.copy(alpha = alpha),
+                radius = dotRadius,
+                center = Offset(x, y)
+            )
+        }
+
+        // 中心平面折纸风格纸飞机（略微右倾，尾部 V 形折角）
         val scale = minDim / 108f
-        val upperWing = Path().apply {
-            moveTo(cx + (73.5f - 54f) * scale, cy + (35.5f - 54f) * scale)
-            lineTo(cx + (33.5f - 54f) * scale, cy + (51.2f - 54f) * scale)
-            lineTo(cx + (48.2f - 54f) * scale, cy + (57.4f - 54f) * scale)
+        val leftWing = Path().apply {
+            moveTo(cx + (57.5f - 54f) * scale, cy + (35.5f - 54f) * scale)
+            lineTo(cx + (38.5f - 54f) * scale, cy + (69.5f - 54f) * scale)
+            lineTo(cx + (53.5f - 54f) * scale, cy + (62.5f - 54f) * scale)
             close()
         }
-        val mainBody = Path().apply {
-            moveTo(cx + (73.5f - 54f) * scale, cy + (35.5f - 54f) * scale)
-            lineTo(cx + (48.2f - 54f) * scale, cy + (57.4f - 54f) * scale)
-            lineTo(cx + (52.6f - 54f) * scale, cy + (59.4f - 54f) * scale)
-            lineTo(cx + (65.8f - 54f) * scale, cy + (65.2f - 54f) * scale)
-            close()
-        }
-        val innerFold = Path().apply {
-            moveTo(cx + (48.2f - 54f) * scale, cy + (57.4f - 54f) * scale)
-            lineTo(cx + (51.4f - 54f) * scale, cy + (71.2f - 54f) * scale)
-            lineTo(cx + (58.4f - 54f) * scale, cy + (62.0f - 54f) * scale)
-            lineTo(cx + (52.6f - 54f) * scale, cy + (59.4f - 54f) * scale)
+        val rightWing = Path().apply {
+            moveTo(cx + (57.5f - 54f) * scale, cy + (35.5f - 54f) * scale)
+            lineTo(cx + (53.5f - 54f) * scale, cy + (62.5f - 54f) * scale)
+            lineTo(cx + (66.5f - 54f) * scale, cy + (69.5f - 54f) * scale)
             close()
         }
 
-        drawPath(mainBody, color = planeMain)
-        drawPath(upperWing, color = planeLight)
-        drawPath(innerFold, color = planeDeep)
+        drawPath(leftWing, color = planeLeftColor)
+        drawPath(rightWing, color = planeRightColor)
     }
 }
