@@ -91,6 +91,7 @@ class TransportForegroundService : Service() {
     private var hotspotReceiver: BroadcastReceiver? = null
     private var guardJob: Job? = null
     private var treeSyncJob: Job? = null
+    private var treeReloadJob: Job? = null
     private var settingsSyncJob: Job? = null
     private var hotReloadJob: Job? = null
     @Volatile
@@ -137,14 +138,19 @@ class TransportForegroundService : Service() {
             liveSettings = settings
             currentSettings = settings
 
-            // 持续订阅目录树与设置变更，使只读切换、目录增删改在服务运行期实时生效
+            // 配置页热重载：持续订阅目录树变更，防抖后自动热更新运行中的映射引擎
             treeSyncJob?.cancel()
             treeSyncJob = serviceScope.launch {
                 treeRepo.nodesFlow.collect { latest ->
                     val changed = latest != liveNodes
                     liveNodes = latest
-                    if (changed) {
-                        currentEngine?.onConfigChanged(liveSettings, liveNodes)
+                    if (changed && TransportServiceController.state.value.isRunning) {
+                        treeReloadJob?.cancel()
+                        treeReloadJob = serviceScope.launch {
+                            delay(250L)
+                            AppLogger.info(TAG, "检测到配置页目录变更，正在热重载映射目录树...")
+                            currentEngine?.onConfigChanged(liveSettings, liveNodes)
+                        }
                     }
                 }
             }
@@ -300,6 +306,8 @@ class TransportForegroundService : Service() {
         guardJob = null
         treeSyncJob?.cancel()
         treeSyncJob = null
+        treeReloadJob?.cancel()
+        treeReloadJob = null
         settingsSyncJob?.cancel()
         settingsSyncJob = null
         hotReloadJob?.cancel()

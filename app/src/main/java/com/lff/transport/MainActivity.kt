@@ -29,7 +29,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +40,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -135,9 +135,18 @@ private fun TransportAppRoot(
     val settingsRepo = remember { SettingsRepository(context.applicationContext) }
     val treeRepo = remember { VirtualTreeRepository(context.applicationContext) }
 
-    val settings by settingsRepo.settingsFlow.collectAsState(initial = AppSettings())
-    val nodes by treeRepo.nodesFlow.collectAsState(initial = emptyList())
-    val runtimeState by TransportServiceController.state.collectAsState()
+    val settings by settingsRepo.settingsFlow.collectAsStateWithLifecycle(
+        initialValue = AppSettings(),
+        minActiveState = Lifecycle.State.STARTED
+    )
+    // 仅在应用处于前台时监听虚拟目录树变更并触发配置页列表热更新
+    val nodes by treeRepo.nodesFlow.collectAsStateWithLifecycle(
+        initialValue = emptyList(),
+        minActiveState = Lifecycle.State.STARTED
+    )
+    val runtimeState by TransportServiceController.state.collectAsStateWithLifecycle(
+        minActiveState = Lifecycle.State.STARTED
+    )
 
     var showAllFilesDialog by remember { mutableStateOf(false) }
 

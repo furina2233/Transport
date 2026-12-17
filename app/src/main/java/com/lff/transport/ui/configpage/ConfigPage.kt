@@ -2,6 +2,7 @@ package com.lff.transport.ui.configpage
 
 import android.content.Intent
 import android.os.Environment
+import android.os.FileObserver
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -64,12 +65,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.lff.transport.core.hotspot.HotspotMonitor
 import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.root.RootShellHelper
 import com.lff.transport.core.vfs.PathResolver
 import com.lff.transport.core.vfs.QuickAccessHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import com.lff.transport.data.model.AppSettings
@@ -94,10 +100,23 @@ fun ConfigPage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     // 当前所在虚拟目录 ID（null 表示根目录）
     var currentDirId by remember { mutableStateOf<String?>(null) }
+    // 仅在前台时定时刷新热点 IP，供顶部路径栏实时更新
+    var foregroundHotspotIp by remember { mutableStateOf("") }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                foregroundHotspotIp = withContext(Dispatchers.IO) {
+                    HotspotMonitor.getHotspotInfo(context).ipAddress
+                }
+                delay(2000L)
+            }
+        }
+    }
     var showAddMenu by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
@@ -148,15 +167,14 @@ fun ConfigPage(
     }
 
     // 构造顶部路径栏的“映射到的ip地址:端口号”前缀
-    val addressPrefix = remember(runtimeState, settings) {
+    val addressPrefix = remember(runtimeState, settings, foregroundHotspotIp) {
         if (runtimeState.isRunning && runtimeState.mappingAddress.isNotBlank()) {
             runtimeState.mappingAddress
                 .removePrefix("ftp://")
                 .removePrefix("\\\\")
                 .trimEnd('/')
         } else {
-            val hotspot = HotspotMonitor.getHotspotInfo(context)
-            val ip = hotspot.ipAddress.ifBlank {
+            val ip = foregroundHotspotIp.ifBlank {
                 if (settings.runMode == RunMode.ROOT && settings.rootMappingMode == RootMappingMode.FIXED_IP) {
                     settings.fixedIpAddress
                 } else {
@@ -544,6 +562,7 @@ private fun BuiltInDirectoryPickerDialog(
     onUseSystemPicker: () -> Unit,
     onSelectDirectory: (String) -> Unit
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
     val rootBoundary = remember(isRootAllPartitions) {
         if (isRootAllPartitions) "/" else Environment.getExternalStorageDirectory().absolutePath
     }
@@ -551,9 +570,10 @@ private fun BuiltInDirectoryPickerDialog(
     var showHidden by remember { mutableStateOf(true) }
     var subDirs by remember { mutableStateOf<List<String>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var reloadTick by remember { mutableStateOf(0) }
 
-    LaunchedEffect(currentPath, showHidden, isRootAllPartitions) {
-        isLoading = true
+    LaunchedEffect(currentPath, showHidden, isRootAllPartitions, reloadTick) {
+        if (reloadTick == 0) isLoading = true
         subDirs = if (isRootAllPartitions) {
             RootShellHelper.listSubDirectories(currentPath, showHidden = showHidden)
         } else {
@@ -570,6 +590,33 @@ private fun BuiltInDirectoryPickerDialog(
             }
         }
         isLoading = false
+    }
+
+    // 仅在应用处于前台时监听当前目录变更以热更新目录列表，进入后台自动停止监听
+    LaunchedEffect(lifecycleOwner, currentPath, isRootAllPartitions) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (isRootAllPartitions) {
+                while (isActive) {
+                    delay(2000L)
+                    reloadTick += 1
+                }
+            } else {
+                val targetDir = File(currentPath)
+                val mask = FileObserver.CREATE or FileObserver.DELETE or
+                    FileObserver.MOVED_FROM or FileObserver.MOVED_TO
+                val observer = object : FileObserver(targetDir, mask) {
+                    override fun onEvent(event: Int, path: String?) {
+                        reloadTick += 1
+                    }
+                }
+                observer.startWatching()
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    observer.stopWatching()
+                }
+            }
+        }
     }
 
     AlertDialog(
