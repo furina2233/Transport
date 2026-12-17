@@ -91,7 +91,8 @@ class FtpShareServer(
 
     private fun handleClient(socket: Socket) {
         val remoteIp = socket.inetAddress?.hostAddress ?: "unknown"
-        AppLogger.info(TAG, "客户端已连接: $remoteIp")
+        val localIp = (socket.localAddress as? java.net.Inet4Address)?.hostAddress ?: bindIp
+        AppLogger.info(TAG, "客户端已连接: $remoteIp -> 本机 $localIp")
 
         val charset = runCatching { Charset.forName(settings.filenameEncoding.charsetName) }
             .getOrDefault(Charsets.UTF_8)
@@ -146,6 +147,11 @@ class FtpShareServer(
                 val spaceIdx = rawLine.indexOf(' ')
                 val cmd = (if (spaceIdx == -1) rawLine else rawLine.substring(0, spaceIdx)).uppercase(Locale.US)
                 val arg = if (spaceIdx == -1) "" else rawLine.substring(spaceIdx + 1)
+                if (cmd == "PASS") {
+                    AppLogger.info(TAG, "[$remoteIp] >> PASS ******")
+                } else {
+                    AppLogger.info(TAG, "[$remoteIp] >> $rawLine")
+                }
 
                 when (cmd) {
                     "USER" -> {
@@ -236,10 +242,14 @@ class FtpShareServer(
 
                             "PASV" -> {
                                 closeDataSockets()
-                                val srv = ServerSocket(0)
+                                val pasvAddr = runCatching { java.net.InetAddress.getByName(localIp) }.getOrNull()
+                                val srv = ServerSocket().apply {
+                                    reuseAddress = true
+                                    bind(InetSocketAddress(pasvAddr ?: java.net.InetAddress.getByName("0.0.0.0"), 0))
+                                }
                                 passiveServer = srv
                                 val p = srv.localPort
-                                val ipParts = bindIp.split(".")
+                                val ipParts = localIp.split(".")
                                 if (ipParts.size == 4) {
                                     send("227 Entering Passive Mode (${ipParts[0]},${ipParts[1]},${ipParts[2]},${ipParts[3]},${p / 256},${p % 256})")
                                 } else {
