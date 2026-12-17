@@ -36,4 +36,6 @@ Jetpack-compose+Material3，Edge-to-Edge
 
 ROOT模式下，可以通过SMB或mDNS或固定ip地址映射，当选择ROOT模式时，运行模式卡片下出现额外的映射方式卡片。样式参考[映射方式卡片](PROJECT-images/2.png)。
 
+允许所有分区卡片，位于关于卡片之前，开启后允许映射手机中的所有分区（需ROOT模式支持，常规模式下禁用该卡片）。
+
 关于卡片，显示应用版本和构建时间（北京时间）。

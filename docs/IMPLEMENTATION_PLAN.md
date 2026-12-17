@@ -88,7 +88,7 @@ flowchart TD
 - **顶部栏与菜单**：
   - 右侧 `+` 图标按钮，点击弹出 `DropdownMenu`：
     1. `添加文件夹`：弹出输入框，在当前虚拟目录下创建一个普通虚拟文件夹节点（校验同级重名与非法路径字符）。
-    2. `添加要映射的文件夹`：触发 `ActivityResultContracts.OpenDocumentTree()` 呼出系统文件夹选择器，选中后调用 `contentResolver.takePersistableUriPermission` 持久化读写权限，并将映射节点添加到当前虚拟目录。
+    2. `添加要映射的文件夹`：默认触发 `ActivityResultContracts.OpenDocumentTree()` 呼出系统文件夹选择器，选中后调用 `contentResolver.takePersistableUriPermission` 持久化读写权限，并将映射节点添加到当前虚拟目录；当处于 ROOT 模式且在设置页开启“允许所有分区”时，因系统 SAF 选择器无法浏览非共享外部存储分区，提供基于 `libsu` 的内置全分区目录选择器（可从 `/` 起浏览并选择任意分区目录），直接记录真实绝对路径作为映射节点。
 - **路径栏**：
   - 位于列表顶部，格式为 `<映射前缀>/<当前虚拟路径>`，以 `ip地址:端口号`（服务运行中取实时地址，未运行时取当前热点 IP 与预设端口或占位地址）开头，以当前所在虚拟路径结尾；支持点击返回上一级目录。
 - **文件夹列表**：
@@ -109,7 +109,11 @@ flowchart TD
      - **SMB**：共享名称（默认 `Transport`）、是否启用匿名访问、用户名/密码配置、端口模式（445 透明转发或直接绑定）。
      - **mDNS**：自定义局域网主机名（默认 `transport`，对应 `transport.local`）、服务端口配置。
      - **固定 IP**：目标热点网关 IP（默认 `192.168.43.1`）、传输端口配置（默认 `2121` 或 21 端口转发）。
-3. **关于卡片**：
+3. **允许所有分区卡片**（位于关于卡片之前）：
+   - 包含标题 `允许所有分区`、说明文字及 Material 3 `Switch` 开关。
+   - **权限与禁用策略**：非 ROOT 环境下受 Android 沙盒与 SELinux 限制无法访问 `/system`、`/data` 等非共享存储分区，因此**仅在 ROOT 模式下可用**；常规模式下禁用该卡片（视觉置灰、开关不可点击，并提示“仅 ROOT 模式下可用”），从 ROOT 模式切回常规模式时自动关闭并禁用。
+   - 开启后，配置页的“添加要映射的文件夹”开放全分区目录浏览（从 `/` 起可选任意分区），并在服务映射时通过 ROOT 权限挂载或读取对应分区路径。
+4. **关于卡片**：
    - 展示应用版本号（`BuildConfig.VERSION_NAME`）与构建时间（北京时间 `yyyy-MM-dd HH:mm:ss`）。
    - 在 `app/build.gradle.kts` 中通过 `ZonedDateTime.now(ZoneId.of("Asia/Shanghai"))` 生成 `buildConfigField("String", "BUILD_TIME_CST", ...)` 自动注入。
 
