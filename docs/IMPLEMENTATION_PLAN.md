@@ -2,7 +2,7 @@
 
 ## 1. 工程基线与技术栈选型
 
-当前仓库基于 Android Gradle Plugin `9.4.1`、Gradle `9.9.4`，`namespace` 为 `com.lff.transport`，`minSdk = 30`（Android 11+），`compileSdk = 37`，`targetSdk = 37`。
+当前仓库基于 Android Gradle Plugin `9.4.1`、Gradle `9.9.4`，`namespace` 为 `com.lff.transport`，`minSdk = 30`（Android 11+），`compileSdk = 37`，`targetSdk = 36`（Android 16）。
 
 | 模块 | 选型方案 | 说明 |
 | :--- | :--- | :--- |
