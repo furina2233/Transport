@@ -1,0 +1,184 @@
+package com.lff.transport.ui.homepage
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.lff.transport.core.hotspot.HotspotMonitor
+import com.lff.transport.data.model.ServiceRuntimeState
+import com.lff.transport.service.TransportServiceController
+import com.lff.transport.ui.components.PaperPlaneBreathingIcon
+
+/**
+ * 主页：巨大的启动/停止按钮与服务运行状态展示
+ */
+@Composable
+fun HomePage(
+    runtimeState: ServiceRuntimeState,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var showHotspotDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        // 巨大的圆形启动/停止按钮
+        Surface(
+            modifier = Modifier.size(196.dp),
+            shape = CircleShape,
+            color = if (runtimeState.isRunning) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
+            tonalElevation = if (runtimeState.isRunning) 4.dp else 2.dp,
+            shadowElevation = if (runtimeState.isRunning) 8.dp else 4.dp,
+            border = BorderStroke(
+                width = 2.dp,
+                color = if (runtimeState.isRunning) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                }
+            ),
+            onClick = {
+                if (runtimeState.isRunning) {
+                    TransportServiceController.stopService(context)
+                } else {
+                    val hotspot = HotspotMonitor.getHotspotInfo(context)
+                    if (!hotspot.isEnabled) {
+                        showHotspotDialog = true
+                    } else {
+                        TransportServiceController.startService(context)
+                    }
+                }
+            }
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                PaperPlaneBreathingIcon(
+                    isAnimating = runtimeState.isRunning,
+                    modifier = Modifier.size(152.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = if (runtimeState.isRunning) "点击停止" else "点击启动",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Spacer(modifier = Modifier.height(32.dp))
+
+        // 服务运行状态展示区
+        if (runtimeState.isRunning) {
+            Text(
+                text = "服务运行中：",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.clickable {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Transport", runtimeState.mappingAddress))
+                    Toast.makeText(context, "已复制映射地址", Toast.LENGTH_SHORT).show()
+                }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = runtimeState.mappingAddress,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = "复制地址",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = "服务未运行",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (runtimeState.statusMessage.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = runtimeState.statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+
+    if (showHotspotDialog) {
+        AlertDialog(
+            onDismissRequest = { showHotspotDialog = false },
+            title = { Text("未开启手机热点") },
+            text = { Text("当前未检测到已开启的手机热点，请先打开个人热点后再启动文件映射服务。") },
+            confirmButton = {
+                TextButton(onClick = { showHotspotDialog = false }) {
+                    Text("确定")
+                }
+            }
+        )
+    }
+}

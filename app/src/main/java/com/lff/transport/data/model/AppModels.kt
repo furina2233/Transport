@@ -1,0 +1,126 @@
+package com.lff.transport.data.model
+
+import kotlinx.serialization.Serializable
+
+/**
+ * 应用运行模式
+ */
+enum class RunMode {
+    NORMAL,
+    ROOT
+}
+
+/**
+ * ROOT 模式下的映射方式
+ */
+enum class RootMappingMode {
+    SMB,
+    MDNS,
+    FIXED_IP
+}
+
+/**
+ * 文件名编码兼容选项
+ */
+enum class FilenameEncoding(val charsetName: String, val label: String) {
+    UTF_8("UTF-8", "UTF-8"),
+    GBK("GBK", "GBK")
+}
+
+/**
+ * 主题外观模式
+ */
+enum class ThemeMode(val label: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色")
+}
+
+/**
+ * 空闲自动停止时长选项（分钟）
+ */
+enum class IdleTimeoutOption(val minutes: Int, val label: String) {
+    OFF(0, "关闭"),
+    MIN_15(15, "15 分钟"),
+    MIN_30(30, "30 分钟"),
+    MIN_60(60, "60 分钟");
+
+    companion object {
+        fun fromMinutes(minutes: Int): IdleTimeoutOption =
+            entries.firstOrNull { it.minutes == minutes } ?: OFF
+    }
+}
+
+/**
+ * 应用全局设置状态
+ */
+data class AppSettings(
+    val runMode: RunMode = RunMode.NORMAL,
+    val rootMappingMode: RootMappingMode = RootMappingMode.SMB,
+    // 常规模式自定义 FTP 端口
+    val ftpPort: Int = 2121,
+    // 传输与安全设置
+    val readOnly: Boolean = true,
+    val allowAnonymous: Boolean = true,
+    val username: String = "transport",
+    val password: String = "",
+    val filenameEncoding: FilenameEncoding = FilenameEncoding.UTF_8,
+    // 连接与保活设置
+    val keepAliveOnScreenOff: Boolean = true,
+    val idleTimeoutMinutes: Int = 0,
+    // 外观与通知设置
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val showNotificationActions: Boolean = true,
+    // 运行日志保存路径
+    val logSaveTreeUri: String = "",
+    val logSaveDisplayPath: String = "",
+    // 允许所有分区（仅 ROOT 模式可用）
+    val allowAllPartitions: Boolean = false,
+    // ROOT - SMB 设置
+    val smbShareName: String = "Transport",
+    val smbForwardPort445: Boolean = true,
+    // ROOT - mDNS 设置
+    val mdnsHostName: String = "transport",
+    val mdnsPort: Int = 2121,
+    // ROOT - 固定 IP 设置
+    val fixedIpAddress: String = "192.168.43.1",
+    val fixedIpPort: Int = 2121,
+    val fixedIpForwardPort21: Boolean = false
+)
+
+/**
+ * 虚拟目录节点类型
+ */
+@Serializable
+enum class VirtualNodeType {
+    /** 应用内创建的普通虚拟文件夹，可点击进入 */
+    VIRTUAL_DIR,
+    /** 映射的手机真实文件夹，不可点击进入 */
+    MAPPED_DIR
+}
+
+/**
+ * 配置页虚拟目录树节点
+ */
+@Serializable
+data class VirtualNode(
+    val id: String,
+    val parentId: String? = null,
+    val name: String,
+    val type: VirtualNodeType,
+    /** SAF 树 URI（通过系统选择器添加时非空） */
+    val treeUri: String? = null,
+    /** 解析后的手机完整路径（用于界面展示、原生直读与 ROOT 挂载） */
+    val realPath: String? = null
+)
+
+/**
+ * 前台共享服务实时运行状态
+ */
+data class ServiceRuntimeState(
+    val isRunning: Boolean = false,
+    val mappingAddress: String = "",
+    val activePort: Int = 0,
+    val activeClientCount: Int = 0,
+    val statusMessage: String = ""
+)

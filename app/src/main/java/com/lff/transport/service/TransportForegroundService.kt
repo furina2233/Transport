@@ -1,0 +1,404 @@
+package com.lff.transport.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.lff.transport.MainActivity
+import com.lff.transport.R
+import com.lff.transport.core.hotspot.HotspotMonitor
+import com.lff.transport.core.log.AppLogger
+import com.lff.transport.core.server.FixedIpRootEngine
+import com.lff.transport.core.server.MdnsRootEngine
+import com.lff.transport.core.server.NormalFtpEngine
+import com.lff.transport.core.server.ShareEngine
+import com.lff.transport.core.server.SmbRootEngine
+import com.lff.transport.data.model.AppSettings
+import com.lff.transport.data.model.RootMappingMode
+import com.lff.transport.data.model.RunMode
+import com.lff.transport.data.model.ServiceRuntimeState
+import com.lff.transport.data.repository.SettingsRepository
+import com.lff.transport.data.repository.VirtualTreeRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * 全局共享服务状态控制器，供 UI 层订阅和触发启停
+ */
+object TransportServiceController {
+    private val _state = MutableStateFlow(ServiceRuntimeState())
+    val state: StateFlow<ServiceRuntimeState> = _state.asStateFlow()
+
+    internal fun updateState(state: ServiceRuntimeState) {
+        _state.value = state
+    }
+
+    fun startService(context: Context) {
+        val intent = Intent(context, TransportForegroundService::class.java).apply {
+            action = TransportForegroundService.ACTION_START
+        }
+        ContextCompat.startForegroundService(context, intent)
+    }
+
+    fun stopService(context: Context) {
+        val intent = Intent(context, TransportForegroundService::class.java).apply {
+            action = TransportForegroundService.ACTION_STOP
+        }
+        context.startService(intent)
+    }
+}
+
+/**
+ * 承载局域网文件映射服务的前台服务
+ */
+class TransportForegroundService : Service() {
+
+    companion object {
+        private const val TAG = "TransportService"
+        private const val CHANNEL_ID = "transport_service_channel"
+        private const val NOTIFICATION_ID = 1001
+
+        const val ACTION_START = "com.lff.transport.action.START"
+        const val ACTION_STOP = "com.lff.transport.action.STOP"
+        const val ACTION_COPY_ADDRESS = "com.lff.transport.action.COPY_ADDRESS"
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var currentEngine: ShareEngine? = null
+    private var hotspotReceiver: BroadcastReceiver? = null
+    private var guardJob: Job? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var currentSettings: AppSettings = AppSettings()
+    private val lastActivityMs = AtomicLong(System.currentTimeMillis())
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> startSharing()
+            ACTION_STOP -> stopSharingAndSelf("用户手动停止服务")
+            ACTION_COPY_ADDRESS -> {
+                val addr = TransportServiceController.state.value.mappingAddress
+                if (addr.isNotBlank()) {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Transport Address", addr))
+                    Toast.makeText(this, "已复制地址：$addr", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startSharing() {
+        startForeground(NOTIFICATION_ID, buildNotification("正在启动共享服务...", "", 0, true))
+
+        serviceScope.launch {
+            val settingsRepo = SettingsRepository(applicationContext)
+            val treeRepo = VirtualTreeRepository(applicationContext)
+            val settings = settingsRepo.getSnapshot()
+            val nodes = treeRepo.getNodesSnapshot()
+            currentSettings = settings
+
+            val hotspot = HotspotMonitor.getHotspotInfo(applicationContext)
+            if (!hotspot.isEnabled || hotspot.ipAddress.isBlank()) {
+                val msg = if (!hotspot.isEnabled) "手机热点未开启，无法启动服务" else "未获取到热点 IP 地址，请确认热点状态"
+                AppLogger.warn(TAG, msg)
+                stopSharingAndSelf(msg)
+                return@launch
+            }
+
+            // 停止已有引擎以防重复启动
+            currentEngine?.stop()
+            currentEngine = null
+
+            val onClientChanged: (Int) -> Unit = { count ->
+                val cur = TransportServiceController.state.value
+                if (cur.isRunning) {
+                    val updated = cur.copy(activeClientCount = count)
+                    TransportServiceController.updateState(updated)
+                    updateNotification(updated)
+                }
+            }
+            val onActivity: () -> Unit = {
+                lastActivityMs.set(System.currentTimeMillis())
+            }
+
+            val engine: ShareEngine = when (settings.runMode) {
+                RunMode.NORMAL -> NormalFtpEngine(
+                    context = applicationContext,
+                    hotspot = hotspot,
+                    settings = settings,
+                    nodes = nodes,
+                    onClientCountChanged = onClientChanged,
+                    onActivity = onActivity
+                )
+
+                RunMode.ROOT -> when (settings.rootMappingMode) {
+                    RootMappingMode.SMB -> SmbRootEngine(
+                        context = applicationContext,
+                        hotspot = hotspot,
+                        settings = settings,
+                        nodes = nodes
+                    )
+
+                    RootMappingMode.MDNS -> MdnsRootEngine(
+                        context = applicationContext,
+                        hotspot = hotspot,
+                        settings = settings,
+                        nodes = nodes,
+                        onClientCountChanged = onClientChanged,
+                        onActivity = onActivity
+                    )
+
+                    RootMappingMode.FIXED_IP -> FixedIpRootEngine(
+                        context = applicationContext,
+                        hotspot = hotspot,
+                        settings = settings,
+                        nodes = nodes,
+                        onClientCountChanged = onClientChanged,
+                        onActivity = onActivity
+                    )
+                }
+            }
+
+            val result = engine.start()
+            if (result.isFailure) {
+                val err = result.exceptionOrNull()?.message ?: "启动服务失败"
+                AppLogger.error(TAG, "服务启动失败: $err")
+                stopSharingAndSelf(err)
+                return@launch
+            }
+
+            currentEngine = engine
+            lastActivityMs.set(System.currentTimeMillis())
+            if (settings.keepAliveOnScreenOff) {
+                acquireLocks()
+            }
+
+            val runningState = ServiceRuntimeState(
+                isRunning = true,
+                mappingAddress = engine.mappingAddress,
+                activePort = engine.activePort,
+                activeClientCount = 0,
+                statusMessage = ""
+            )
+            TransportServiceController.updateState(runningState)
+            updateNotification(runningState)
+            AppLogger.info(TAG, "服务运行中: ${engine.mappingAddress}")
+
+            startGuards(settings)
+        }
+    }
+
+    private fun startGuards(settings: AppSettings) {
+        unregisterHotspotReceiver()
+        hotspotReceiver = HotspotMonitor.registerHotspotReceiver(applicationContext) { enabled ->
+            if (!enabled) {
+                stopSharingAndSelf("手机热点已关闭，服务自动停止")
+            }
+        }
+
+        guardJob?.cancel()
+        guardJob = serviceScope.launch {
+            while (isActive) {
+                delay(2500L)
+                // 周期性校验热点是否仍然开启
+                val info = HotspotMonitor.getHotspotInfo(applicationContext)
+                if (!info.isEnabled) {
+                    AppLogger.info(TAG, "心跳检测到热点已关闭，自动停止服务")
+                    stopSharingAndSelf("手机热点已关闭，服务自动停止")
+                    break
+                }
+
+                // 空闲自动停止检查
+                if (settings.idleTimeoutMinutes > 0) {
+                    val timeoutMs = settings.idleTimeoutMinutes * 60_000L
+                    val idleMs = System.currentTimeMillis() - lastActivityMs.get()
+                    val clients = TransportServiceController.state.value.activeClientCount
+                    if (clients == 0 && idleMs >= timeoutMs) {
+                        AppLogger.info(TAG, "已超过 ${settings.idleTimeoutMinutes} 分钟无活跃连接，自动停止服务")
+                        stopSharingAndSelf("空闲超时，服务已自动停止")
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopSharingAndSelf(reason: String) {
+        guardJob?.cancel()
+        guardJob = null
+        unregisterHotspotReceiver()
+        releaseLocks()
+
+        serviceScope.launch {
+            val engine = currentEngine
+            currentEngine = null
+            runCatching { engine?.stop() }
+            TransportServiceController.updateState(
+                ServiceRuntimeState(
+                    isRunning = false,
+                    mappingAddress = "",
+                    activePort = 0,
+                    activeClientCount = 0,
+                    statusMessage = reason
+                )
+            )
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun unregisterHotspotReceiver() {
+        hotspotReceiver?.let {
+            runCatching { unregisterReceiver(it) }
+        }
+        hotspotReceiver = null
+    }
+
+    private fun acquireLocks() {
+        runCatching {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifiManager.createWifiLock(mode, "Transport:WifiLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Transport:WakeLock").apply {
+                setReferenceCounted(false)
+                acquire(4 * 60 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
+    }
+
+    private fun updateNotification(state: ServiceRuntimeState) {
+        val title = if (state.activeClientCount > 0) {
+            "服务运行中（已连接 ${state.activeClientCount} 台设备）"
+        } else {
+            "服务运行中"
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(
+            NOTIFICATION_ID,
+            buildNotification(title, state.mappingAddress, state.activeClientCount, currentSettings.showNotificationActions)
+        )
+    }
+
+    private fun buildNotification(
+        title: String,
+        address: String,
+        clients: Int,
+        showActions: Boolean
+    ): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val contentText = if (address.isNotBlank()) address else "等待连接..."
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(contentText)
+            .setOngoing(true)
+            .setContentIntent(openPending)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+
+        if (showActions) {
+            if (address.isNotBlank()) {
+                val copyIntent = Intent(this, TransportForegroundService::class.java).apply {
+                    action = ACTION_COPY_ADDRESS
+                }
+                val copyPending = PendingIntent.getService(
+                    this,
+                    1,
+                    copyIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(0, "复制地址", copyPending)
+            }
+            val stopIntent = Intent(this, TransportForegroundService::class.java).apply {
+                action = ACTION_STOP
+            }
+            val stopPending = PendingIntent.getService(
+                this,
+                2,
+                stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "停止服务", stopPending)
+        }
+        return builder.build()
+    }
+
+    private fun createNotificationChannel() {
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "文件映射服务",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "显示局域网文件共享服务状态与映射地址"
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(channel)
+    }
+
+    override fun onDestroy() {
+        guardJob?.cancel()
+        unregisterHotspotReceiver()
+        releaseLocks()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+}

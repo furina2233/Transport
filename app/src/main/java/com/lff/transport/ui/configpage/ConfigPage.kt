@@ -1,0 +1,597 @@
+package com.lff.transport.ui.configpage
+
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DriveFolderUpload
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.lff.transport.core.hotspot.HotspotMonitor
+import com.lff.transport.core.root.RootShellHelper
+import com.lff.transport.core.vfs.PathResolver
+import com.lff.transport.data.model.AppSettings
+import com.lff.transport.data.model.RootMappingMode
+import com.lff.transport.data.model.RunMode
+import com.lff.transport.data.model.ServiceRuntimeState
+import com.lff.transport.data.model.VirtualNode
+import com.lff.transport.data.model.VirtualNodeType
+import com.lff.transport.data.repository.VirtualTreeRepository
+import kotlinx.coroutines.launch
+
+/**
+ * 配置页：管理虚拟目录树与映射的手机真实文件夹
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConfigPage(
+    settings: AppSettings,
+    runtimeState: ServiceRuntimeState,
+    nodes: List<VirtualNode>,
+    treeRepository: VirtualTreeRepository,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // 当前所在虚拟目录 ID（null 表示根目录）
+    var currentDirId by remember { mutableStateOf<String?>(null) }
+    var showAddMenu by remember { mutableStateOf(false) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var renamingNode by remember { mutableStateOf<VirtualNode?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var showRootPickerDialog by remember { mutableStateOf(false) }
+
+    val nodeById = remember(nodes) { nodes.associateBy { it.id } }
+
+    // 若当前目录被删除则自动回到根目录
+    LaunchedEffect(nodes, currentDirId) {
+        if (currentDirId != null && currentDirId !in nodeById) {
+            currentDirId = null
+        }
+    }
+
+    // 系统文件夹选择器（SAF）
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            val resolvedPath = PathResolver.resolveFullPathFromTreeUri(context, uri)
+            val displayName = PathResolver.resolveFolderDisplayName(context, uri, resolvedPath)
+            scope.launch {
+                treeRepository.addMappedFolder(
+                    parentId = currentDirId,
+                    name = displayName,
+                    treeUri = uri.toString(),
+                    realPath = resolvedPath
+                ).onFailure {
+                    Toast.makeText(context, it.message ?: "添加失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    // 构造当前虚拟路径片段
+    val currentVirtualPath = remember(currentDirId, nodeById) {
+        val parts = mutableListOf<String>()
+        var cur = currentDirId?.let { nodeById[it] }
+        while (cur != null) {
+            parts += cur.name
+            cur = cur.parentId?.let { nodeById[it] }
+        }
+        if (parts.isEmpty()) "/" else "/" + parts.asReversed().joinToString("/")
+    }
+
+    // 构造顶部路径栏的“映射到的ip地址:端口号”前缀
+    val addressPrefix = remember(runtimeState, settings) {
+        if (runtimeState.isRunning && runtimeState.mappingAddress.isNotBlank()) {
+            runtimeState.mappingAddress
+                .removePrefix("ftp://")
+                .removePrefix("\\\\")
+                .trimEnd('/')
+        } else {
+            val hotspot = HotspotMonitor.getHotspotInfo(context)
+            val ip = hotspot.ipAddress.ifBlank {
+                if (settings.runMode == RunMode.ROOT && settings.rootMappingMode == RootMappingMode.FIXED_IP) {
+                    settings.fixedIpAddress
+                } else {
+                    "未启动"
+                }
+            }
+            val port = when (settings.runMode) {
+                RunMode.NORMAL -> settings.ftpPort
+                RunMode.ROOT -> when (settings.rootMappingMode) {
+                    RootMappingMode.SMB -> if (settings.smbForwardPort445) 445 else 4450
+                    RootMappingMode.MDNS -> settings.mdnsPort
+                    RootMappingMode.FIXED_IP -> if (settings.fixedIpForwardPort21) 21 else settings.fixedIpPort
+                }
+            }
+            "$ip:$port"
+        }
+    }
+
+    val currentChildren = remember(nodes, currentDirId) {
+        nodes.filter { it.parentId == currentDirId }
+            .sortedWith(
+                compareBy<VirtualNode> { it.type != VirtualNodeType.VIRTUAL_DIR }
+                    .thenBy { it.name.lowercase() }
+            )
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("配置") },
+            actions = {
+                Box {
+                    IconButton(onClick = { showAddMenu = true }) {
+                        Icon(imageVector = Icons.Default.Add, contentDescription = "添加")
+                    }
+                    DropdownMenu(
+                        expanded = showAddMenu,
+                        onDismissRequest = { showAddMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("添加文件夹") },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
+                            },
+                            onClick = {
+                                showAddMenu = false
+                                newFolderName = ""
+                                showNewFolderDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("添加要映射的文件夹") },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.DriveFolderUpload, contentDescription = null)
+                            },
+                            onClick = {
+                                showAddMenu = false
+                                if (settings.runMode == RunMode.ROOT && settings.allowAllPartitions) {
+                                    showRootPickerDialog = true
+                                } else {
+                                    folderPickerLauncher.launch(null)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        )
+
+        // 路径栏：以“映射到的ip地址:端口号”开头，当前虚拟路径结尾
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (currentDirId != null) {
+                    IconButton(
+                        onClick = { currentDirId = nodeById[currentDirId]?.parentId },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回上一级",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                Text(
+                    text = "$addressPrefix$currentVirtualPath",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        // 文件列表
+        if (currentChildren.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "当前目录为空，点击右上角“+”添加文件夹或映射文件夹",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(currentChildren, key = { it.id }) { node ->
+                    FolderItemRow(
+                        node = node,
+                        onOpen = {
+                            if (node.type == VirtualNodeType.VIRTUAL_DIR) {
+                                currentDirId = node.id
+                            }
+                        },
+                        onRename = {
+                            renamingNode = node
+                            renameText = node.name
+                        },
+                        onDelete = {
+                            scope.launch { treeRepository.deleteNode(node.id) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    // 新建普通文件夹弹窗
+    if (showNewFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewFolderDialog = false },
+            title = { Text("添加文件夹") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("文件夹名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            treeRepository.addVirtualFolder(currentDirId, newFolderName)
+                                .onSuccess { showNewFolderDialog = false }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "创建失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    }
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolderDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    // 重命名弹窗
+    renamingNode?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renamingNode = null },
+            title = { Text("重命名") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("新名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            treeRepository.renameNode(target.id, renameText)
+                                .onSuccess { renamingNode = null }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "重命名失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    }
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingNode = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    // ROOT 模式且开启“允许所有分区”时的全分区目录选择器
+    if (showRootPickerDialog) {
+        RootDirectoryPickerDialog(
+            onDismiss = { showRootPickerDialog = false },
+            onUseSystemPicker = {
+                showRootPickerDialog = false
+                folderPickerLauncher.launch(null)
+            },
+            onSelectDirectory = { path ->
+                showRootPickerDialog = false
+                val displayName = path.trimEnd('/').substringAfterLast('/').ifBlank { "root" }
+                scope.launch {
+                    treeRepository.addMappedFolder(
+                        parentId = currentDirId,
+                        name = displayName,
+                        treeUri = null,
+                        realPath = path
+                    ).onFailure {
+                        Toast.makeText(context, it.message ?: "添加失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun FolderItemRow(
+    node: VirtualNode,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val isVirtual = node.type == VirtualNodeType.VIRTUAL_DIR
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isVirtual) Modifier.clickable(onClick = onOpen) else Modifier),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isVirtual) Icons.Rounded.Folder else Icons.Rounded.FolderShared,
+                contentDescription = if (isVirtual) "普通文件夹" else "映射文件夹",
+                modifier = Modifier.size(32.dp),
+                tint = if (isVirtual) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.secondary
+                }
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = node.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!isVirtual && !node.realPath.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = node.realPath,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "更多操作"
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("重命名") },
+                        onClick = {
+                            menuExpanded = false
+                            onRename()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除") },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 全分区目录浏览器弹窗（基于 ROOT Shell 浏览 `/` 起的全部目录）
+ */
+@Composable
+private fun RootDirectoryPickerDialog(
+    onDismiss: () -> Unit,
+    onUseSystemPicker: () -> Unit,
+    onSelectDirectory: (String) -> Unit
+) {
+    var currentPath by remember { mutableStateOf("/") }
+    var subDirs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(currentPath) {
+        isLoading = true
+        subDirs = RootShellHelper.listSubDirectories(currentPath)
+        isLoading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择全分区目录") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (currentPath != "/") {
+                        IconButton(
+                            onClick = {
+                                val parent = currentPath.trimEnd('/').substringBeforeLast('/')
+                                currentPath = parent.ifBlank { "/" }
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "上级目录")
+                        }
+                    }
+                    Text(
+                        text = currentPath,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState())
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("正在读取目录...", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else if (subDirs.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("无子目录", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                    ) {
+                        items(subDirs) { dirName ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        currentPath = if (currentPath == "/") {
+                                            "/$dirName"
+                                        } else {
+                                            "$currentPath/$dirName"
+                                        }
+                                    }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(text = dirName, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSelectDirectory(currentPath) }) {
+                Text("选择当前目录")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onUseSystemPicker) {
+                    Text("系统选择器")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("取消")
+                }
+            }
+        }
+    )
+}

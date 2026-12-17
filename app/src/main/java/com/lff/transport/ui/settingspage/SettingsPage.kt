@@ -1,0 +1,752 @@
+package com.lff.transport.ui.settingspage
+
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.lff.transport.BuildConfig
+import com.lff.transport.core.log.PortChecker
+import com.lff.transport.core.power.BatteryOptimizationHelper
+import com.lff.transport.core.root.RootShellHelper
+import com.lff.transport.core.vfs.PathResolver
+import com.lff.transport.data.model.AppSettings
+import com.lff.transport.data.model.FilenameEncoding
+import com.lff.transport.data.model.IdleTimeoutOption
+import com.lff.transport.data.model.RootMappingMode
+import com.lff.transport.data.model.RunMode
+import com.lff.transport.data.model.ServiceRuntimeState
+import com.lff.transport.data.model.ThemeMode
+import com.lff.transport.data.repository.SettingsRepository
+import kotlinx.coroutines.launch
+
+/**
+ * 设置页：包含运行模式、映射方式、自定义端口、传输与安全、连接与保活、外观与通知、运行日志、允许所有分区与关于卡片
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsPage(
+    settings: AppSettings,
+    runtimeState: ServiceRuntimeState,
+    settingsRepository: SettingsRepository,
+    onOpenLogPage: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // 运行模式卡片草稿状态
+    var selectedRunMode by remember(settings.runMode) { mutableStateOf(settings.runMode) }
+
+    // ROOT 映射方式卡片草稿状态
+    var selectedRootMapping by remember(settings.rootMappingMode) { mutableStateOf(settings.rootMappingMode) }
+    var smbShareName by remember(settings.smbShareName) { mutableStateOf(settings.smbShareName) }
+    var smbForward445 by remember(settings.smbForwardPort445) { mutableStateOf(settings.smbForwardPort445) }
+    var mdnsHostName by remember(settings.mdnsHostName) { mutableStateOf(settings.mdnsHostName) }
+    var mdnsPortText by remember(settings.mdnsPort) { mutableStateOf(settings.mdnsPort.toString()) }
+    var fixedIpText by remember(settings.fixedIpAddress) { mutableStateOf(settings.fixedIpAddress) }
+    var fixedIpPortText by remember(settings.fixedIpPort) { mutableStateOf(settings.fixedIpPort.toString()) }
+    var fixedIpForward21 by remember(settings.fixedIpForwardPort21) { mutableStateOf(settings.fixedIpForwardPort21) }
+
+    // 常规模式自定义端口草稿状态
+    var ftpPortText by remember(settings.ftpPort) { mutableStateOf(settings.ftpPort.toString()) }
+
+    // 账号密码草稿状态
+    var usernameText by remember(settings.username) { mutableStateOf(settings.username) }
+    var passwordText by remember(settings.password) { mutableStateOf(settings.password) }
+
+    // 弹窗提示状态
+    var alertTitle by remember { mutableStateOf<String?>(null) }
+    var alertMessage by remember { mutableStateOf("") }
+
+    LaunchedEffect(settings.runMode) {
+        selectedRunMode = settings.runMode
+    }
+
+    // 日志保存目录选择器
+    val logDirPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            val fullPath = PathResolver.resolveFullPathFromTreeUri(context, uri)
+            scope.launch {
+                settingsRepository.updateLogSaveLocation(uri.toString(), fullPath)
+                Toast.makeText(context, "日志保存位置已更新", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        TopAppBar(title = { Text("设置") })
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            // 1. 运行模式卡片
+            item {
+                SettingsSection(title = "运行模式") {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = selectedRunMode == RunMode.NORMAL,
+                            onClick = { selectedRunMode = RunMode.NORMAL },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        ) {
+                            Text("常规")
+                        }
+                        SegmentedButton(
+                            selected = selectedRunMode == RunMode.ROOT,
+                            onClick = { selectedRunMode = RunMode.ROOT },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        ) {
+                            Text("ROOT")
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = if (selectedRunMode == RunMode.NORMAL) {
+                            "通过 FTP 协议映射共享目录，无需 ROOT 权限，可在 Windows 文件资源管理器中直接输入地址访问。"
+                        } else {
+                            "需要获取 ROOT 权限，支持 SMB、mDNS（.local）或固定 IP 地址映射，并可开启全分区目录映射。"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    if (selectedRunMode == RunMode.NORMAL) {
+                                        settingsRepository.updateRunMode(RunMode.NORMAL)
+                                        if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
+                                            val opened = BatteryOptimizationHelper.openBatteryOptimizationSettings(context)
+                                            if (!opened) {
+                                                alertTitle = "省电策略建议"
+                                                alertMessage = "未能自动打开系统省电策略设置页面，建议手动前往系统设置将本应用的电池优化改为“无限制”，以确保后台稳定传输。"
+                                            }
+                                        } else {
+                                            Toast.makeText(context, "已应用常规模式", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        val granted = RootShellHelper.requestRootAccess()
+                                        if (granted) {
+                                            settingsRepository.updateRunMode(RunMode.ROOT)
+                                            Toast.makeText(context, "已获取 ROOT 权限并应用 ROOT 模式", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            selectedRunMode = settings.runMode
+                                            alertTitle = "获取 ROOT 权限失败"
+                                            alertMessage = "未能获取到设备的 ROOT 权限，无法切换至 ROOT 模式。"
+                                        }
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("应用")
+                        }
+                    }
+                }
+            }
+
+            // 2. 映射方式卡片（仅 ROOT 模式显示）
+            if (settings.runMode == RunMode.ROOT) {
+                item {
+                    SettingsSection(title = "映射方式") {
+                        val options = listOf(
+                            RootMappingMode.SMB to "SMB",
+                            RootMappingMode.MDNS to "mDNS",
+                            RootMappingMode.FIXED_IP to "固定IP"
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            options.forEachIndexed { index, (mode, label) ->
+                                SegmentedButton(
+                                    selected = selectedRootMapping == mode,
+                                    onClick = { selectedRootMapping = mode },
+                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size)
+                                ) {
+                                    Text(label)
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+                        when (selectedRootMapping) {
+                            RootMappingMode.SMB -> {
+                                OutlinedTextField(
+                                    value = smbShareName,
+                                    onValueChange = { smbShareName = it },
+                                    label = { Text("SMB 共享名称") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                SwitchRow(
+                                    title = "启用 445 端口转发",
+                                    subtitle = "开启后 Windows 资源管理器可直接通过 \\\\IP\\共享名 访问",
+                                    checked = smbForward445,
+                                    onCheckedChange = { smbForward445 = it }
+                                )
+                            }
+
+                            RootMappingMode.MDNS -> {
+                                OutlinedTextField(
+                                    value = mdnsHostName,
+                                    onValueChange = { mdnsHostName = it },
+                                    label = { Text("主机名（将解析为 主机名.local）") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = mdnsPortText,
+                                    onValueChange = { mdnsPortText = it.filter(Char::isDigit) },
+                                    label = { Text("服务端口（1024–65535）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            RootMappingMode.FIXED_IP -> {
+                                OutlinedTextField(
+                                    value = fixedIpText,
+                                    onValueChange = { fixedIpText = it },
+                                    label = { Text("固定热点 IP 地址") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = fixedIpPortText,
+                                    onValueChange = { fixedIpPortText = it.filter(Char::isDigit) },
+                                    label = { Text("服务端口（1024–65535）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                SwitchRow(
+                                    title = "转发默认 21 端口",
+                                    subtitle = "开启后可直接输入 ftp://固定IP 访问，无需附加端口号",
+                                    checked = fixedIpForward21,
+                                    onCheckedChange = { fixedIpForward21 = it }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Button(
+                                onClick = {
+                                    val mPort = mdnsPortText.toIntOrNull()
+                                    val fPort = fixedIpPortText.toIntOrNull()
+                                    if (selectedRootMapping == RootMappingMode.MDNS && (mPort == null || mPort !in 1024..65535)) {
+                                        Toast.makeText(context, "mDNS 端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    if (selectedRootMapping == RootMappingMode.FIXED_IP) {
+                                        val parts = fixedIpText.trim().split(".")
+                                        if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) {
+                                            Toast.makeText(context, "请输入合法的 IPv4 地址", Toast.LENGTH_SHORT).show()
+                                            return@Button
+                                        }
+                                        if (fPort == null || fPort !in 1024..65535) {
+                                            Toast.makeText(context, "服务端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
+                                            return@Button
+                                        }
+                                    }
+                                    scope.launch {
+                                        settingsRepository.updateRootMappingConfig(
+                                            mode = selectedRootMapping,
+                                            smbShareName = smbShareName.trim(),
+                                            smbForwardPort445 = smbForward445,
+                                            mdnsHostName = mdnsHostName.trim(),
+                                            mdnsPort = mPort ?: settings.mdnsPort,
+                                            fixedIpAddress = fixedIpText.trim(),
+                                            fixedIpPort = fPort ?: settings.fixedIpPort,
+                                            fixedIpForwardPort21 = fixedIpForward21
+                                        )
+                                        Toast.makeText(context, "映射方式已应用", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            ) {
+                                Text("应用")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. 自定义端口卡片（常规模式）
+            if (settings.runMode == RunMode.NORMAL) {
+                item {
+                    SettingsSection(title = "自定义端口（常规模式）") {
+                        OutlinedTextField(
+                            value = ftpPortText,
+                            onValueChange = { ftpPortText = it.filter(Char::isDigit) },
+                            label = { Text("FTP 监听端口（1024–65535）") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Button(
+                                onClick = {
+                                    val port = ftpPortText.toIntOrNull()
+                                    if (port == null) {
+                                        Toast.makeText(context, "请输入有效的端口号", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    scope.launch {
+                                        val activeSelfPort = if (runtimeState.isRunning) runtimeState.activePort else -1
+                                        PortChecker.checkPortAvailable(port, activeSelfPort)
+                                            .onSuccess {
+                                                settingsRepository.updateFtpPort(port)
+                                                Toast.makeText(context, "端口 $port 可用并已应用", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .onFailure { err ->
+                                                alertTitle = "端口不可用"
+                                                alertMessage = err.message ?: "端口 $port 无法使用，请更换其他端口。"
+                                            }
+                                    }
+                                }
+                            ) {
+                                Text("应用")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. 传输与安全卡片
+            item {
+                SettingsSection(title = "传输与安全") {
+                    SwitchRow(
+                        title = "只读模式",
+                        subtitle = "开启后电脑端仅可浏览与下载，禁止写入、修改或删除文件",
+                        checked = settings.readOnly,
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.updateReadOnly(enabled) }
+                        }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    SwitchRow(
+                        title = "匿名访问",
+                        subtitle = "Windows 资源管理器支持直接匿名访问 FTP；使用 SMB 时建议关闭匿名并设置账号密码",
+                        checked = settings.allowAnonymous,
+                        onCheckedChange = { enabled ->
+                            scope.launch {
+                                settingsRepository.updateAuth(enabled, usernameText, passwordText)
+                            }
+                        }
+                    )
+
+                    if (!settings.allowAnonymous) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = usernameText,
+                            onValueChange = { usernameText = it },
+                            label = { Text("用户名") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = passwordText,
+                            onValueChange = { passwordText = it },
+                            label = { Text("密码") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        settingsRepository.updateAuth(
+                                            allowAnonymous = false,
+                                            username = usernameText.trim(),
+                                            password = passwordText
+                                        )
+                                        Toast.makeText(context, "访问账号已保存", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            ) {
+                                Text("保存账号")
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    Text(
+                        text = "文件名编码兼容",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        FilenameEncoding.entries.forEachIndexed { idx, encoding ->
+                            SegmentedButton(
+                                selected = settings.filenameEncoding == encoding,
+                                onClick = {
+                                    scope.launch { settingsRepository.updateFilenameEncoding(encoding) }
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = idx,
+                                    count = FilenameEncoding.entries.size
+                                )
+                            ) {
+                                Text(encoding.label)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. 连接与保活卡片
+            item {
+                SettingsSection(title = "连接与保活") {
+                    SwitchRow(
+                        title = "息屏防断流",
+                        subtitle = "服务运行期间保持无线网络与轻量唤醒锁，减少息屏断连",
+                        checked = settings.keepAliveOnScreenOff,
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.updateKeepAliveOnScreenOff(enabled) }
+                        }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    Text(
+                        text = "空闲自动停止",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IdleTimeoutOption.entries.forEach { option ->
+                            FilterChip(
+                                selected = settings.idleTimeoutMinutes == option.minutes,
+                                onClick = {
+                                    scope.launch { settingsRepository.updateIdleTimeoutMinutes(option.minutes) }
+                                },
+                                label = { Text(option.label) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 6. 外观与通知卡片
+            item {
+                SettingsSection(title = "外观与通知") {
+                    Text(
+                        text = "主题模式",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        ThemeMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = settings.themeMode == mode,
+                                onClick = {
+                                    scope.launch { settingsRepository.updateThemeMode(mode) }
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = idx,
+                                    count = ThemeMode.entries.size
+                                )
+                            ) {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    SwitchRow(
+                        title = "通知栏快捷操作",
+                        subtitle = "在常驻通知中提供一键复制映射地址与停止服务按钮",
+                        checked = settings.showNotificationActions,
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.updateShowNotificationActions(enabled) }
+                        }
+                    )
+                }
+            }
+
+            // 7. 运行日志卡片
+            item {
+                SettingsSection(title = "运行日志") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenLogPage)
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "查看运行日志",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "查看服务启停、热点状态及连接日志，支持右上角保存",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { logDirPicker.launch(null) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "日志保存位置",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = settings.logSaveDisplayPath.ifBlank { "默认（应用文档目录/logs）" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 8. 允许所有分区卡片（位于关于卡片之前，常规模式禁用）
+            item {
+                val enabled = settings.runMode == RunMode.ROOT
+                SettingsSection(
+                    title = "允许所有分区",
+                    modifier = Modifier.alpha(if (enabled) 1f else 0.5f)
+                ) {
+                    SwitchRow(
+                        title = "允许映射手机中的所有分区",
+                        subtitle = if (enabled) {
+                            "开启后可在配置页浏览并映射 /、/system、/data 等全部分区"
+                        } else {
+                            "该功能需要 ROOT 权限，当前常规模式下已禁用"
+                        },
+                        checked = enabled && settings.allowAllPartitions,
+                        enabled = enabled,
+                        onCheckedChange = { checked ->
+                            scope.launch { settingsRepository.updateAllowAllPartitions(checked) }
+                        }
+                    )
+                }
+            }
+
+            // 9. 关于卡片
+            item {
+                SettingsSection(title = "关于") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(text = "应用版本", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(text = "构建时间（北京时间）", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = BuildConfig.BUILD_TIME_CST,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(12.dp)) }
+        }
+    }
+
+    alertTitle?.let { title ->
+        AlertDialog(
+            onDismissRequest = { alertTitle = null },
+            title = { Text(title) },
+            text = { Text(alertMessage) },
+            confirmButton = {
+                TextButton(onClick = { alertTitle = null }) {
+                    Text("确定")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+        )
+        OutlinedCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium
+            )
+            if (subtitle.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}
