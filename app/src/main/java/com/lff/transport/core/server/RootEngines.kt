@@ -361,7 +361,6 @@ class SmbRootEngine(
                   server max protocol = SMB3
                   security = user
                   ntlm auth = ntlmv2-only
-                  lanman auth = no
                   map to guest = $mapToGuest
                   guest account = root
                   passdb backend = smbpasswd:$SMB_PASSWD_PATH
@@ -398,9 +397,10 @@ class SmbRootEngine(
             """.trimIndent()
 
             val escConf = RootShellHelper.escapeSingleQuotes(confContent)
+            // 必须使用标准 -D 守护进程模式让 smbd 独立 setsid() 建新进程组，禁止传 --no-process-group
             val startRes = RootShellHelper.exec(
                 "printf '%s\\n' '$escConf' > '$SMB_CONF_PATH'",
-                "'$smbdBin' -s '$SMB_CONF_PATH' -D --no-process-group"
+                "'$smbdBin' -s '$SMB_CONF_PATH' -D"
             )
             kotlinx.coroutines.delay(500L)
             val alive = isSmbdAlive()
