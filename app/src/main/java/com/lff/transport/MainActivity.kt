@@ -52,6 +52,7 @@ import com.lff.transport.data.repository.VirtualTreeRepository
 import com.lff.transport.service.TransportServiceController
 import com.lff.transport.ui.configpage.ConfigPage
 import com.lff.transport.ui.homepage.HomePage
+import com.lff.transport.ui.licensepage.LicensePage
 import com.lff.transport.ui.logpage.LogPage
 import com.lff.transport.ui.settingspage.SettingsPage
 import com.lff.transport.ui.theme.TransportTheme
@@ -68,6 +69,7 @@ private enum class MainTab(
 }
 
 private const val ROUTE_LOG = "log"
+private const val ROUTE_LICENSE = "license"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -127,7 +129,7 @@ private fun TransportAppRoot() {
         val navController = rememberNavController()
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = navBackStackEntry?.destination?.route
-        val showBottomBar = currentRoute != ROUTE_LOG
+        val showBottomBar = currentRoute != ROUTE_LOG && currentRoute != ROUTE_LICENSE
 
         Scaffold(
             bottomBar = {
@@ -180,12 +182,18 @@ private fun TransportAppRoot() {
                         settings = settings,
                         runtimeState = runtimeState,
                         settingsRepository = settingsRepo,
-                        onOpenLogPage = { navController.navigate(ROUTE_LOG) }
+                        onOpenLogPage = { navController.navigate(ROUTE_LOG) },
+                        onOpenLicensePage = { navController.navigate(ROUTE_LICENSE) }
                     )
                 }
                 composable(ROUTE_LOG) {
                     LogPage(
                         logSaveTreeUri = settings.logSaveTreeUri,
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+                composable(ROUTE_LICENSE) {
+                    LicensePage(
                         onNavigateBack = { navController.popBackStack() }
                     )
                 }

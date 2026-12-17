@@ -51,6 +51,7 @@ flowchart TD
 - `ui/configpage/`：配置页界面、路径面包屑、文件夹列表与 `ConfigViewModel`。
 - `ui/settingspage/`：设置页界面（运行模式、映射方式、自定义端口、传输与安全、连接与保活、外观与通知、运行日志、允许所有分区、关于卡片）与 `SettingsViewModel`。
 - `ui/logpage/`：运行日志独立页面（`LogScreen`、`LogViewModel`），支持日志实时展示与右上角一键保存。
+- `ui/licensepage/`：开源许可证原文展示页面（`LicensePage`），从 `assets/LICENSE` 加载并展示 GPL-3.0-only 原文。
 - `data/model/`：虚拟节点模型（`VirtualNode`）、运行模式枚举、ROOT 映射配置模型。
 - `data/repository/`：配置仓库与虚拟目录树持久化仓库。
 - `core/hotspot/`：热点状态监听、热点网卡识别与 IPv4 提取。
@@ -132,7 +133,7 @@ flowchart TD
    - **权限与禁用策略**：非 ROOT 环境下受 Android 沙盒与 SELinux 限制无法访问 `/system`、`/data` 等非共享存储分区，因此**仅在 ROOT 模式下可用**；常规模式下禁用该卡片（视觉置灰、开关不可点击，并提示“仅 ROOT 模式下可用”），从 ROOT 模式切回常规模式时自动关闭并禁用。
    - 开启后，配置页的“添加要映射的文件夹”开放全分区目录浏览（从 `/` 起可选任意分区），并在服务映射时通过 ROOT 权限挂载或读取对应分区路径。
 9. **关于卡片**：
-   - 展示应用版本号（`BuildConfig.VERSION_NAME`）与构建时间（北京时间 `yyyy-MM-dd HH:mm:ss`）。
+   - 展示应用版本号（`BuildConfig.VERSION_NAME`）、构建时间（北京时间 `yyyy-MM-dd HH:mm:ss`）以及许可证项（`GPL-3.0-only`，点击跳转至 `ui/licensepage/LicensePage` 展示完整原文）。
    - 在 `app/build.gradle.kts` 中通过 `ZonedDateTime.now(ZoneId.of("Asia/Shanghai"))` 生成 `buildConfigField("String", "BUILD_TIME_CST", ...)` 自动注入。
 
 ---

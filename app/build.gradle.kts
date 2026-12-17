@@ -44,6 +44,12 @@ android {
         compose = true
         buildConfig = true
     }
+    packaging {
+        jniLibs {
+            // 将内嵌的原生 SMB 服务端二进制解压至 nativeLibraryDir 以便 ROOT 直接执行
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {

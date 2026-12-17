@@ -80,6 +80,7 @@ fun SettingsPage(
     runtimeState: ServiceRuntimeState,
     settingsRepository: SettingsRepository,
     onOpenLogPage: () -> Unit,
+    onOpenLicensePage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -668,6 +669,31 @@ fun SettingsPage(
                             text = BuildConfig.BUILD_TIME_CST,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenLicensePage)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "许可证",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "GPL-3.0-only",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "查看许可证",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

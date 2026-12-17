@@ -286,7 +286,7 @@ class FixedIpRootEngine(
 }
 
 /**
- * ROOT 模式：SMB2/3 映射引擎（通过 mount --bind 还原虚拟目录树，结合 smbd 与 iptables 445 端口转发）
+ * ROOT 模式：SMB2/3 映射引擎（通过 mount --bind 还原虚拟目录树，结合内嵌静态 smbd 与 445 端口转发）
  */
 class SmbRootEngine(
     private val context: Context,
@@ -296,9 +296,11 @@ class SmbRootEngine(
 ) : ShareEngine {
     companion object {
         private const val TAG = "SmbEngine"
-        private const val MOUNT_ROOT = "/data/local/tmp/transport_mnt"
-        private const val SMB_CONF_PATH = "/data/local/tmp/transport_smb.conf"
-        private const val SMB_PID_PATH = "/data/local/tmp/transport_smbd.pid"
+        private const val RUNTIME_DIR = "/data/local/tmp/transport_smb"
+        private const val MOUNT_ROOT = "/data/local/tmp/transport_smb/mnt"
+        private const val SMB_CONF_PATH = "/data/local/tmp/transport_smb/smb.conf"
+        private const val SMB_PASSWD_PATH = "/data/local/tmp/transport_smb/smbpasswd"
+        private const val SMB_LOG_PATH = "/data/local/tmp/transport_smb/smbd.log"
         private const val INTERNAL_SMB_PORT = 4450
     }
 
@@ -315,70 +317,114 @@ class SmbRootEngine(
                 error("未获取到 ROOT 权限，无法启动 SMB 映射")
             }
 
-            // 1. 通过 mount --bind 还原配置页的虚拟文件夹树
+            // 1. 准备隔离运行目录与虚拟目录树 mount --bind
+            RootShellHelper.exec(
+                "mkdir -p '$RUNTIME_DIR/lock' '$RUNTIME_DIR/state' '$RUNTIME_DIR/cache' '$RUNTIME_DIR/private' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'",
+                "chmod 755 '$RUNTIME_DIR' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'"
+            )
             buildBindMountTree()
 
-            // 2. 定位可用的 SMB2/3 原生二进制（支持应用内置 jniLibs 或系统/Termux 安装的 smbd）
+            // 2. 定位内嵌静态 smbd 二进制
             val smbdBin = findSmbdBinary()
-                ?: error("未找到 SMB2/3 服务端二进制（libtransport_smb.so 或 smbd），请集成原生 smbd 二进制后再启动 SMB 映射")
+                ?: error("未找到内嵌 SMB2/3 服务端二进制（libtransport_smb.so）")
 
             val readOnlyFlag = if (settings.readOnly) "yes" else "no"
             val guestFlag = if (settings.allowAnonymous) "yes" else "no"
+            val mapToGuest = if (settings.allowAnonymous) "Bad User" else "Never"
+
+            // 若关闭匿名访问，生成标准 smbpasswd 文件（使用纯 Kotlin MD4 计算 NT Hash）
+            val authUser = settings.username.trim().ifBlank { "transport" }
+            if (!settings.allowAnonymous) {
+                val ntHash = computeNtHashHex(settings.password)
+                val passwdLine = "$authUser:0:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:$ntHash:[U          ]:LCT-00000001:"
+                val escPasswd = RootShellHelper.escapeSingleQuotes(passwdLine)
+                RootShellHelper.exec(
+                    "printf '%s\\n' '$escPasswd' > '$SMB_PASSWD_PATH'",
+                    "chmod 600 '$SMB_PASSWD_PATH'"
+                )
+            } else {
+                RootShellHelper.exec(": > '$SMB_PASSWD_PATH'", "chmod 600 '$SMB_PASSWD_PATH'")
+            }
+
+            // ROOT 进程可直接监听 445 端口，无需额外 NAT 转发
+            val listenPort = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
+            val shareAuthLine = if (!settings.allowAnonymous) "  valid users = $authUser" else ""
             val confContent = """
                 [global]
                   workgroup = WORKGROUP
-                  server string = Transport
+                  netbios name = TRANSPORT
+                  server string = Transport SMB
+                  server role = standalone server
                   server min protocol = SMB2
+                  server max protocol = SMB3
                   security = user
-                  map to guest = Bad User
-                  smb ports = $INTERNAL_SMB_PORT
-                  interfaces = ${hotspot.ipAddress}
+                  ntlm auth = ntlmv2-only
+                  lanman auth = no
+                  map to guest = $mapToGuest
+                  guest account = root
+                  passdb backend = smbpasswd:$SMB_PASSWD_PATH
+                  smb ports = $listenPort
+                  interfaces = ${hotspot.ipAddress} 127.0.0.1
                   bind interfaces only = yes
-                  pid directory = /data/local/tmp
-                  lock directory = /data/local/tmp
-                  state directory = /data/local/tmp
-                  cache directory = /data/local/tmp
-                  private dir = /data/local/tmp
-                  log file = /data/local/tmp/transport_smbd.log
+                  load printers = no
+                  printing = bsd
+                  printcap name = /dev/null
+                  disable spoolss = yes
+                  pid directory = $RUNTIME_DIR
+                  lock directory = $RUNTIME_DIR/lock
+                  state directory = $RUNTIME_DIR/state
+                  cache directory = $RUNTIME_DIR/cache
+                  private dir = $RUNTIME_DIR/private
+                  ncalrpc dir = $RUNTIME_DIR/ncalrpc
+                  log file = $SMB_LOG_PATH
+                  max log size = 256
+                  log level = 1
 
                 [$shareName]
                   path = $MOUNT_ROOT
                   browseable = yes
                   read only = $readOnlyFlag
                   guest ok = $guestFlag
+                  force user = root
+                  create mask = 0664
+                  directory mask = 0775
+                $shareAuthLine
             """.trimIndent()
 
             val escConf = RootShellHelper.escapeSingleQuotes(confContent)
             val startRes = RootShellHelper.exec(
-                "printf '%s\n' '$escConf' > '$SMB_CONF_PATH'",
-                "'$smbdBin' -s '$SMB_CONF_PATH' -D"
+                "pkill -f '$SMB_CONF_PATH' 2>/dev/null || true",
+                "printf '%s\\n' '$escConf' > '$SMB_CONF_PATH'",
+                "'$smbdBin' -s '$SMB_CONF_PATH' -D --no-process-group"
             )
-            if (!startRes.isSuccess) {
-                error("启动 SMB 守护进程失败，请查看运行日志")
+            kotlinx.coroutines.delay(500L)
+            val alive = RootShellHelper.exec("pgrep -f '$SMB_CONF_PATH'").out.isNotEmpty()
+            if (!startRes.isSuccess || !alive) {
+                val logTail = RootShellHelper.exec("tail -n 20 '$SMB_LOG_PATH' 2>/dev/null").out.joinToString("\n")
+                AppLogger.error(TAG, "smbd 未能正常驻留 (code=${startRes.code}): $logTail")
+                error("SMB 服务启动失败：${logTail.lines().lastOrNull().orEmpty().ifBlank { "请查看运行日志" }}")
             }
 
-            if (settings.smbForwardPort445 && hotspot.interfaceName.isNotBlank()) {
+            if (hotspot.interfaceName.isNotBlank()) {
                 val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
                 val fwd = RootShellHelper.exec(
-                    "iptables -t nat -A PREROUTING -i '$escIface' -p tcp --dport 445 -j REDIRECT --to-ports $INTERNAL_SMB_PORT"
+                    "iptables -C INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || iptables -I INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT"
                 )
                 port445Forwarded = fwd.isSuccess
             }
-            AppLogger.info(TAG, "SMB 服务已启动: $mappingAddress")
+            AppLogger.info(TAG, "SMB 服务已启动: $mappingAddress (port=$listenPort, bin=$smbdBin)")
         }.onFailure {
             stop()
         }
     }
 
     override suspend fun stop() = withContext(Dispatchers.IO) {
-        RootShellHelper.exec(
-            "pkill -f '$SMB_CONF_PATH' 2>/dev/null || true",
-            "rm -f '$SMB_CONF_PATH' '$SMB_PID_PATH'"
-        )
+        RootShellHelper.exec("pkill -f '$SMB_CONF_PATH' 2>/dev/null || true")
         if (port445Forwarded && hotspot.interfaceName.isNotBlank()) {
             val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
+            val listenPort = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
             RootShellHelper.exec(
-                "iptables -t nat -D PREROUTING -i '$escIface' -p tcp --dport 445 -j REDIRECT --to-ports $INTERNAL_SMB_PORT 2>/dev/null"
+                "iptables -D INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || true"
             )
             port445Forwarded = false
         }
@@ -388,7 +434,7 @@ class SmbRootEngine(
             RootShellHelper.exec("umount -l '$esc' 2>/dev/null || true")
         }
         mountedTargets.clear()
-        RootShellHelper.exec("rm -rf '$MOUNT_ROOT'")
+        RootShellHelper.exec("rm -rf '$RUNTIME_DIR'")
         AppLogger.info(TAG, "SMB 映射与目录挂载已清理")
     }
 
@@ -433,5 +479,83 @@ class SmbRootEngine(
             "/system/bin/smbd"
         )
         return candidates.firstOrNull { File(it).exists() }
+    }
+
+    /**
+     * 纯 Kotlin 实现 MD4(UTF-16LE(password)) 计算 Samba 所需 32 位大写 NT Hash
+     */
+    private fun computeNtHashHex(password: String): String {
+        val msg = password.toByteArray(Charsets.UTF_16LE)
+        val bitLen = msg.size.toLong() * 8L
+        val padLen = ((56 - (msg.size + 1) % 64) + 64) % 64
+        val padded = ByteArray(msg.size + 1 + padLen + 8)
+        System.arraycopy(msg, 0, padded, 0, msg.size)
+        padded[msg.size] = 0x80.toByte()
+        for (i in 0 until 8) {
+            padded[padded.size - 8 + i] = ((bitLen ushr (8 * i)) and 0xFFL).toByte()
+        }
+
+        var a = 0x67452301
+        var b = 0xefcdab89.toInt()
+        var c = 0x98badcfe.toInt()
+        var d = 0x10325476
+
+        fun rotl(v: Int, s: Int): Int = (v shl s) or (v ushr (32 - s))
+        fun f(x: Int, y: Int, z: Int): Int = (x and y) or (x.inv() and z)
+        fun g(x: Int, y: Int, z: Int): Int = (x and y) or (x and z) or (y and z)
+        fun h(x: Int, y: Int, z: Int): Int = x xor y xor z
+
+        val x = IntArray(16)
+        var offset = 0
+        while (offset < padded.size) {
+            for (i in 0 until 16) {
+                val j = offset + i * 4
+                x[i] = (padded[j].toInt() and 0xFF) or
+                    ((padded[j + 1].toInt() and 0xFF) shl 8) or
+                    ((padded[j + 2].toInt() and 0xFF) shl 16) or
+                    ((padded[j + 3].toInt() and 0xFF) shl 24)
+            }
+            val aa = a; val bb = b; val cc = c; val dd = d
+
+            val r1 = intArrayOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+            val s1 = intArrayOf(3, 7, 11, 19)
+            for (i in 0 until 16 step 4) {
+                a = rotl(a + f(b, c, d) + x[r1[i]], s1[0])
+                d = rotl(d + f(a, b, c) + x[r1[i + 1]], s1[1])
+                c = rotl(c + f(d, a, b) + x[r1[i + 2]], s1[2])
+                b = rotl(b + f(c, d, a) + x[r1[i + 3]], s1[3])
+            }
+
+            val r2 = intArrayOf(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15)
+            val s2 = intArrayOf(3, 5, 9, 13)
+            for (i in 0 until 16 step 4) {
+                a = rotl(a + g(b, c, d) + x[r2[i]] + 0x5a827999, s2[0])
+                d = rotl(d + g(a, b, c) + x[r2[i + 1]] + 0x5a827999, s2[1])
+                c = rotl(c + g(d, a, b) + x[r2[i + 2]] + 0x5a827999, s2[2])
+                b = rotl(b + g(c, d, a) + x[r2[i + 3]] + 0x5a827999, s2[3])
+            }
+
+            val r3 = intArrayOf(0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15)
+            val s3 = intArrayOf(3, 9, 11, 15)
+            for (i in 0 until 16 step 4) {
+                a = rotl(a + h(b, c, d) + x[r3[i]] + 0x6ed9eba1, s3[0])
+                d = rotl(d + h(a, b, c) + x[r3[i + 1]] + 0x6ed9eba1, s3[1])
+                c = rotl(c + h(d, a, b) + x[r3[i + 2]] + 0x6ed9eba1, s3[2])
+                b = rotl(b + h(c, d, a) + x[r3[i + 3]] + 0x6ed9eba1, s3[3])
+            }
+
+            a += aa; b += bb; c += cc; d += dd
+            offset += 64
+        }
+
+        val out = ByteArray(16)
+        val words = intArrayOf(a, b, c, d)
+        for (i in 0 until 4) {
+            out[i * 4] = (words[i] and 0xFF).toByte()
+            out[i * 4 + 1] = ((words[i] ushr 8) and 0xFF).toByte()
+            out[i * 4 + 2] = ((words[i] ushr 16) and 0xFF).toByte()
+            out[i * 4 + 3] = ((words[i] ushr 24) and 0xFF).toByte()
+        }
+        return out.joinToString("") { "%02X".format(it) }
     }
 }
