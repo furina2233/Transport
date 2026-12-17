@@ -49,6 +49,7 @@ class NormalFtpEngine(
                 context = context,
                 nodesProvider = nodesProvider,
                 readOnly = settings.readOnly,
+                quickAccessAlwaysWritable = settings.quickAccessAlwaysWritable,
                 allowRootRead = false
             )
             val ftp = FtpShareServer(
@@ -124,6 +125,7 @@ class MdnsRootEngine(
                 context = context,
                 nodesProvider = nodesProvider,
                 readOnly = settings.readOnly,
+                quickAccessAlwaysWritable = settings.quickAccessAlwaysWritable,
                 allowRootRead = settings.allowAllPartitions
             )
             val ftp = FtpShareServer(
@@ -235,6 +237,7 @@ class FixedIpRootEngine(
                 context = context,
                 nodesProvider = nodesProvider,
                 readOnly = settings.readOnly,
+                quickAccessAlwaysWritable = settings.quickAccessAlwaysWritable,
                 allowRootRead = settings.allowAllPartitions
             )
             val ftp = FtpShareServer(
@@ -330,7 +333,10 @@ class SmbRootEngine(
             val smbdBin = findSmbdBinary()
                 ?: error("未找到内嵌 SMB2/3 服务端二进制（libtransport_smb.so）")
 
-            val readOnlyFlag = if (settings.readOnly) "yes" else "no"
+            val onlyQuickAccess = nodes.any { it.type == VirtualNodeType.QUICK_ACCESS_DIR } &&
+                nodes.none { it.type == VirtualNodeType.MAPPED_DIR }
+            val effectiveMainReadOnly = settings.readOnly && !(settings.quickAccessAlwaysWritable && onlyQuickAccess)
+            val readOnlyFlag = if (effectiveMainReadOnly) "yes" else "no"
             val guestFlag = if (settings.allowAnonymous) "yes" else "no"
             val mapToGuest = if (settings.allowAnonymous) "Bad User" else "Never"
 
@@ -351,6 +357,26 @@ class SmbRootEngine(
             // ROOT 进程可直接监听 445 端口；启用 wide links 以安全穿透符号链接虚拟目录树
             val listenPort = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
             val shareAuthLine = if (!settings.allowAnonymous) "  valid users = $authUser" else ""
+
+            // 当开启只读且同时开启“快速访问文件夹始终可写”并存在其他映射目录时，额外导出可写共享段以保护普通映射目录
+            val extraQuickShare = if (settings.readOnly && settings.quickAccessAlwaysWritable && !onlyQuickAccess) {
+                val quickNode = nodes.firstOrNull { it.type == VirtualNodeType.QUICK_ACCESS_DIR }
+                val quickBacking = quickNode?.realPath?.let { toRootBackingPath(it) } ?: "/data/media/0/Transport"
+                """
+
+                [${shareName}-QuickAccess]
+                  path = $quickBacking
+                  browseable = yes
+                  read only = no
+                  guest ok = $guestFlag
+                  force user = root
+                  create mask = 0664
+                  directory mask = 0775
+                $shareAuthLine
+                """.trimIndent()
+            } else {
+                ""
+            }
             val confContent = """
                 [global]
                   workgroup = WORKGROUP
@@ -394,6 +420,7 @@ class SmbRootEngine(
                   create mask = 0664
                   directory mask = 0775
                 $shareAuthLine
+                $extraQuickShare
             """.trimIndent()
 
             val escConf = RootShellHelper.escapeSingleQuotes(confContent)

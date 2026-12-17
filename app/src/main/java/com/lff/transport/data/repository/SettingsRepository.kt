@@ -29,6 +29,7 @@ class SettingsRepository(private val context: Context) {
         val ROOT_MAPPING_MODE = stringPreferencesKey("root_mapping_mode")
         val FTP_PORT = intPreferencesKey("ftp_port")
         val READ_ONLY = booleanPreferencesKey("read_only")
+        val QUICK_ACCESS_ALWAYS_WRITABLE = booleanPreferencesKey("quick_access_always_writable")
         val ALLOW_ANONYMOUS = booleanPreferencesKey("allow_anonymous")
         val USERNAME = stringPreferencesKey("username")
         val PASSWORD = stringPreferencesKey("password")
@@ -58,6 +59,7 @@ class SettingsRepository(private val context: Context) {
             } ?: RootMappingMode.SMB,
             ftpPort = prefs[Keys.FTP_PORT] ?: 2121,
             readOnly = prefs[Keys.READ_ONLY] ?: true,
+            quickAccessAlwaysWritable = prefs[Keys.QUICK_ACCESS_ALWAYS_WRITABLE] ?: false,
             allowAnonymous = prefs[Keys.ALLOW_ANONYMOUS] ?: true,
             username = prefs[Keys.USERNAME] ?: "transport",
             password = prefs[Keys.PASSWORD] ?: "",
@@ -123,6 +125,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateReadOnly(readOnly: Boolean) {
         context.settingsDataStore.edit { it[Keys.READ_ONLY] = readOnly }
+    }
+
+    suspend fun updateQuickAccessAlwaysWritable(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.QUICK_ACCESS_ALWAYS_WRITABLE] = enabled }
     }
 
     suspend fun updateAuth(allowAnonymous: Boolean, username: String, password: String) {

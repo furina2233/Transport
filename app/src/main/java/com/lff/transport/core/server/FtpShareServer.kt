@@ -393,11 +393,11 @@ class FtpShareServer(
                             }
 
                             "STOR", "APPE" -> {
-                                if (settings.readOnly) {
+                                val targetPath = vfs.normalizePath(cwd, arg)
+                                if (!vfs.isPathWritable(targetPath)) {
                                     send("550 Read-only mode is enabled")
                                     continue
                                 }
-                                val targetPath = vfs.normalizePath(cwd, arg)
                                 val output = vfs.openOutputStream(targetPath, append = cmd == "APPE")
                                 if (output == null) {
                                     send("550 Cannot write to target path")
@@ -427,10 +427,10 @@ class FtpShareServer(
                             }
 
                             "MKD", "XMKD" -> {
-                                if (settings.readOnly) {
+                                val targetPath = vfs.normalizePath(cwd, arg)
+                                if (!vfs.isPathWritable(targetPath)) {
                                     send("550 Read-only mode is enabled")
                                 } else {
-                                    val targetPath = vfs.normalizePath(cwd, arg)
                                     if (vfs.makeDirectory(targetPath)) {
                                         send("257 \"$targetPath\" created")
                                     } else {
@@ -440,10 +440,10 @@ class FtpShareServer(
                             }
 
                             "DELE", "RMD", "XRMD" -> {
-                                if (settings.readOnly) {
+                                val targetPath = vfs.normalizePath(cwd, arg)
+                                if (!vfs.isPathWritable(targetPath)) {
                                     send("550 Read-only mode is enabled")
                                 } else {
-                                    val targetPath = vfs.normalizePath(cwd, arg)
                                     if (vfs.delete(targetPath)) {
                                         send("250 Deleted $targetPath")
                                     } else {
@@ -453,22 +453,23 @@ class FtpShareServer(
                             }
 
                             "RNFR" -> {
-                                if (settings.readOnly) {
+                                val targetPath = vfs.normalizePath(cwd, arg)
+                                if (!vfs.isPathWritable(targetPath)) {
                                     send("550 Read-only mode is enabled")
                                 } else {
-                                    renameFromPath = vfs.normalizePath(cwd, arg)
+                                    renameFromPath = targetPath
                                     send("350 Ready for RNTO")
                                 }
                             }
 
                             "RNTO" -> {
-                                if (settings.readOnly) {
+                                val from = renameFromPath
+                                renameFromPath = null
+                                val to = vfs.normalizePath(cwd, arg)
+                                if (from == null || !vfs.isPathWritable(from) || !vfs.isPathWritable(to)) {
                                     send("550 Read-only mode is enabled")
                                 } else {
-                                    val from = renameFromPath
-                                    renameFromPath = null
-                                    val to = vfs.normalizePath(cwd, arg)
-                                    if (from != null && vfs.rename(from, to)) {
+                                    if (vfs.rename(from, to)) {
                                         send("250 Rename successful")
                                     } else {
                                         send("550 Rename failed")

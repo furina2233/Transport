@@ -61,6 +61,7 @@ data class AppSettings(
     val ftpPort: Int = 2121,
     // 传输与安全设置
     val readOnly: Boolean = true,
+    val quickAccessAlwaysWritable: Boolean = false,
     val allowAnonymous: Boolean = true,
     val username: String = "transport",
     val password: String = "",

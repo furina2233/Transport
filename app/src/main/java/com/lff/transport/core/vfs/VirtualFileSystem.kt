@@ -35,6 +35,7 @@ class VirtualFileSystem(
     private val context: Context,
     private val nodesProvider: () -> List<VirtualNode>,
     private val readOnly: Boolean,
+    private val quickAccessAlwaysWritable: Boolean = false,
     private val allowRootRead: Boolean
 ) {
     private val currentNodes: List<VirtualNode>
@@ -66,6 +67,20 @@ class VirtualFileSystem(
         return if (stack.isEmpty()) "/" else "/" + stack.joinToString("/")
     }
 
+    /**
+     * 判断指定虚拟路径是否允许写入（只读模式下，若开启“快速访问文件夹始终可写”则放行快速访问目录）
+     */
+    fun isPathWritable(virtualPath: String): Boolean {
+        val norm = normalizePath("/", virtualPath)
+        val target = resolveTarget(norm) as? ResolvedTarget.MappedTarget ?: return false
+        return isMountWritable(target.mountNode)
+    }
+
+    private fun isMountWritable(node: VirtualNode): Boolean {
+        if (!node.isRealMapping) return false
+        if (!readOnly) return true
+        return quickAccessAlwaysWritable && node.type == VirtualNodeType.QUICK_ACCESS_DIR
+    }
     fun getEntry(virtualPath: String): VfsEntry? {
         val norm = normalizePath("/", virtualPath)
         return when (val target = resolveTarget(norm)) {
@@ -98,7 +113,7 @@ class VirtualFileSystem(
                             isDirectory = true,
                             size = 0L,
                             lastModified = System.currentTimeMillis(),
-                            isWritable = !readOnly && child.isRealMapping
+                            isWritable = isMountWritable(child)
                         )
                     }
             }
@@ -157,9 +172,9 @@ class VirtualFileSystem(
     }
 
     fun openOutputStream(virtualPath: String, append: Boolean = false): OutputStream? {
-        if (readOnly) return null
         val norm = normalizePath("/", virtualPath)
         val target = resolveTarget(norm) as? ResolvedTarget.MappedTarget ?: return null
+        if (!isMountWritable(target.mountNode)) return null
         if (target.relativeSegments.isEmpty()) return null
 
         val realFile = resolveRealFile(target)
@@ -181,9 +196,9 @@ class VirtualFileSystem(
     }
 
     fun makeDirectory(virtualPath: String): Boolean {
-        if (readOnly) return false
         val norm = normalizePath("/", virtualPath)
         val target = resolveTarget(norm) as? ResolvedTarget.MappedTarget ?: return false
+        if (!isMountWritable(target.mountNode)) return false
         if (target.relativeSegments.isEmpty()) return false
 
         val realFile = resolveRealFile(target)
@@ -200,9 +215,9 @@ class VirtualFileSystem(
     }
 
     fun delete(virtualPath: String): Boolean {
-        if (readOnly) return false
         val norm = normalizePath("/", virtualPath)
         val target = resolveTarget(norm) as? ResolvedTarget.MappedTarget ?: return false
+        if (!isMountWritable(target.mountNode)) return false
         if (target.relativeSegments.isEmpty()) return false
 
         val realFile = resolveRealFile(target)
@@ -214,9 +229,9 @@ class VirtualFileSystem(
     }
 
     fun rename(fromVirtualPath: String, toVirtualPath: String): Boolean {
-        if (readOnly) return false
         val fromTarget = resolveTarget(normalizePath("/", fromVirtualPath)) as? ResolvedTarget.MappedTarget ?: return false
         val toTarget = resolveTarget(normalizePath("/", toVirtualPath)) as? ResolvedTarget.MappedTarget ?: return false
+        if (!isMountWritable(fromTarget.mountNode) || !isMountWritable(toTarget.mountNode)) return false
         if (fromTarget.relativeSegments.isEmpty() || toTarget.relativeSegments.isEmpty()) return false
 
         val fromReal = resolveRealFile(fromTarget)
@@ -271,7 +286,7 @@ class VirtualFileSystem(
                 isDirectory = realFile.isDirectory,
                 size = if (realFile.isFile) realFile.length() else 0L,
                 lastModified = realFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
-                isWritable = !readOnly && realFile.canWrite()
+                isWritable = isMountWritable(target.mountNode) && realFile.canWrite()
             )
         }
 
@@ -284,7 +299,7 @@ class VirtualFileSystem(
                 isDirectory = doc.isDirectory,
                 size = if (doc.isFile) doc.length() else 0L,
                 lastModified = doc.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
-                isWritable = !readOnly && doc.canWrite()
+                isWritable = isMountWritable(target.mountNode) && doc.canWrite()
             )
         }
 
@@ -325,7 +340,7 @@ class VirtualFileSystem(
                             isDirectory = child.isDirectory,
                             size = if (child.isFile) child.length() else 0L,
                             lastModified = child.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
-                            isWritable = !readOnly && child.canWrite()
+                            isWritable = isMountWritable(target.mountNode) && child.canWrite()
                         )
                     }
             }

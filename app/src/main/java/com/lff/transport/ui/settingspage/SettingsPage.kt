@@ -409,6 +409,17 @@ fun SettingsPage(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
                     SwitchRow(
+                        title = "快速访问文件夹始终可写",
+                        subtitle = "启用后，在只读模式下仍允许向快速访问文件夹写入、修改或删除文件",
+                        checked = settings.quickAccessAlwaysWritable,
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.updateQuickAccessAlwaysWritable(enabled) }
+                        }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    SwitchRow(
                         title = "匿名访问",
                         subtitle = "Windows 资源管理器支持直接匿名访问 FTP；使用 SMB 时建议关闭匿名并设置账号密码",
                         checked = settings.allowAnonymous,
