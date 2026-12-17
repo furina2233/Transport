@@ -98,6 +98,48 @@ class VirtualTreeRepository(private val context: Context) {
     }
 
     /**
+     * 在指定父目录下添加快速访问文件夹（路径固定为 /storage/emulated/0/Transport）
+     * 若当前位置已存在该快速访问节点，直接返回已有节点不重复创建
+     */
+    suspend fun ensureQuickAccessFolder(
+        parentId: String?,
+        realPath: String = "/storage/emulated/0/Transport"
+    ): Pair<VirtualNode, Boolean> {
+        var resultNode: VirtualNode? = null
+        var newlyCreated = false
+        context.virtualTreeDataStore.edit { prefs ->
+            val current = decodeNodes(prefs[nodesKey])
+            val existing = current.firstOrNull {
+                it.parentId == parentId &&
+                    (it.type == VirtualNodeType.QUICK_ACCESS_DIR || it.realPath == realPath)
+            }
+            if (existing != null) {
+                resultNode = existing
+                newlyCreated = false
+                return@edit
+            }
+            var finalName = "Transport"
+            var suffix = 1
+            while (current.any { it.parentId == parentId && it.name.equals(finalName, ignoreCase = true) }) {
+                finalName = "Transport_$suffix"
+                suffix++
+            }
+            val node = VirtualNode(
+                id = UUID.randomUUID().toString(),
+                parentId = parentId,
+                name = finalName,
+                type = VirtualNodeType.QUICK_ACCESS_DIR,
+                treeUri = null,
+                realPath = realPath
+            )
+            resultNode = node
+            newlyCreated = true
+            prefs[nodesKey] = json.encodeToString(current + node)
+        }
+        return resultNode!! to newlyCreated
+    }
+
+    /**
      * 重命名节点
      */
     suspend fun renameNode(nodeId: String, newName: String): Result<Unit> {

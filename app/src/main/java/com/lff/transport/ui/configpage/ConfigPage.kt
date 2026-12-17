@@ -33,6 +33,8 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -66,6 +68,7 @@ import com.lff.transport.core.hotspot.HotspotMonitor
 import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.root.RootShellHelper
 import com.lff.transport.core.vfs.PathResolver
+import com.lff.transport.core.vfs.QuickAccessHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -220,6 +223,33 @@ fun ConfigPage(
                                     showBuiltInPickerDialog = true
                                 } else {
                                     folderPickerLauncher.launch(null)
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("添加快速访问文件夹") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.FolderSpecial, contentDescription = null)
+                            },
+                            onClick = {
+                                showAddMenu = false
+                                scope.launch {
+                                    QuickAccessHelper.ensurePhysicalDirectory()
+                                        .onSuccess { dir ->
+                                            val (_, created) = treeRepository.ensureQuickAccessFolder(
+                                                parentId = currentDirId,
+                                                realPath = dir.absolutePath
+                                            )
+                                            val msg = if (created) {
+                                                "已添加快速访问文件夹 Transport"
+                                            } else {
+                                                "当前目录已存在快速访问文件夹"
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "创建快速访问文件夹失败", Toast.LENGTH_LONG).show()
+                                        }
                                 }
                             }
                         )
@@ -435,15 +465,25 @@ private fun FolderItemRow(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val folderIcon = when (node.type) {
+                VirtualNodeType.VIRTUAL_DIR -> Icons.Rounded.Folder
+                VirtualNodeType.MAPPED_DIR -> Icons.Rounded.FolderShared
+                VirtualNodeType.QUICK_ACCESS_DIR -> Icons.Rounded.FolderSpecial
+            }
+            val folderTint = when (node.type) {
+                VirtualNodeType.VIRTUAL_DIR -> MaterialTheme.colorScheme.primary
+                VirtualNodeType.MAPPED_DIR -> MaterialTheme.colorScheme.secondary
+                VirtualNodeType.QUICK_ACCESS_DIR -> Color(0xFFD9822B)
+            }
             Icon(
-                imageVector = if (isVirtual) Icons.Rounded.Folder else Icons.Rounded.FolderShared,
-                contentDescription = if (isVirtual) "普通文件夹" else "映射文件夹",
+                imageVector = folderIcon,
+                contentDescription = when (node.type) {
+                    VirtualNodeType.VIRTUAL_DIR -> "普通文件夹"
+                    VirtualNodeType.MAPPED_DIR -> "映射文件夹"
+                    VirtualNodeType.QUICK_ACCESS_DIR -> "快速访问文件夹"
+                },
                 modifier = Modifier.size(32.dp),
-                tint = if (isVirtual) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.secondary
-                }
+                tint = folderTint
             )
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {

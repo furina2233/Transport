@@ -1,6 +1,7 @@
 package com.lff.transport
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -46,6 +47,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.lff.transport.core.power.BatteryOptimizationHelper
+import com.lff.transport.core.vfs.QuickAccessHelper
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.repository.SettingsRepository
 import com.lff.transport.data.repository.VirtualTreeRepository
@@ -72,17 +74,38 @@ private const val ROUTE_LOG = "log"
 private const val ROUTE_LICENSE = "license"
 
 class MainActivity : ComponentActivity() {
+    private val pendingShareIntent = mutableStateOf<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (QuickAccessHelper.isShareIntent(intent)) {
+            pendingShareIntent.value = Intent(intent)
+            intent.action = null
+        }
         setContent {
-            TransportAppRoot()
+            TransportAppRoot(
+                incomingShareIntent = pendingShareIntent.value,
+                onShareIntentConsumed = { pendingShareIntent.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (QuickAccessHelper.isShareIntent(intent)) {
+            pendingShareIntent.value = Intent(intent)
+            intent.action = null
         }
     }
 }
 
 @Composable
-private fun TransportAppRoot() {
+private fun TransportAppRoot(
+    incomingShareIntent: Intent?,
+    onShareIntentConsumed: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -130,6 +153,34 @@ private fun TransportAppRoot() {
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = navBackStackEntry?.destination?.route
         val showBottomBar = currentRoute != ROUTE_LOG && currentRoute != ROUTE_LICENSE
+
+        // 处理从系统分享面板传入的文件：自动在根位置创建快速访问文件夹并复制文件
+        LaunchedEffect(incomingShareIntent) {
+            val shareIntent = incomingShareIntent ?: return@LaunchedEffect
+            onShareIntentConsumed()
+            QuickAccessHelper.handleSharedIntent(context, shareIntent, treeRepo)
+                .onSuccess { count ->
+                    Toast.makeText(
+                        context,
+                        "已复制 $count 个文件到快速访问文件夹 Transport",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    navController.navigate(MainTab.CONFIG.route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+                .onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        err.message ?: "处理分享文件失败",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+        }
 
         Scaffold(
             containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background,

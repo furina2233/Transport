@@ -96,7 +96,9 @@ enum class VirtualNodeType {
     /** 应用内创建的普通虚拟文件夹，可点击进入 */
     VIRTUAL_DIR,
     /** 映射的手机真实文件夹，不可点击进入 */
-    MAPPED_DIR
+    MAPPED_DIR,
+    /** 快速访问文件夹（固定指向 /storage/emulated/0/Transport），不可点击进入 */
+    QUICK_ACCESS_DIR
 }
 
 /**
@@ -112,7 +114,11 @@ data class VirtualNode(
     val treeUri: String? = null,
     /** 解析后的手机完整路径（用于界面展示、原生直读与 ROOT 挂载） */
     val realPath: String? = null
-)
+) {
+    /** 是否映射到手机真实目录 */
+    val isRealMapping: Boolean
+        get() = type == VirtualNodeType.MAPPED_DIR || type == VirtualNodeType.QUICK_ACCESS_DIR
+}
 
 /**
  * 前台共享服务实时运行状态

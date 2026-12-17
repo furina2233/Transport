@@ -494,8 +494,8 @@ class SmbRootEngine(
             RootShellHelper.exec("mkdir -p '$escDir'")
         }
 
-        // 再为每个映射目录创建指向真实物理路径的符号链接
-        for (node in nodes.filter { it.type == VirtualNodeType.MAPPED_DIR }) {
+        // 再为每个映射目录与快速访问目录创建指向真实物理路径的符号链接
+        for (node in nodes.filter { it.isRealMapping }) {
             val rawReal = node.realPath ?: continue
             val backingPath = toRootBackingPath(rawReal)
             val rel = buildVirtualRelativePath(node)

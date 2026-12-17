@@ -98,7 +98,7 @@ class VirtualFileSystem(
                             isDirectory = true,
                             size = 0L,
                             lastModified = System.currentTimeMillis(),
-                            isWritable = !readOnly && child.type == VirtualNodeType.MAPPED_DIR
+                            isWritable = !readOnly && child.isRealMapping
                         )
                     }
             }
@@ -245,7 +245,7 @@ class VirtualFileSystem(
             val seg = segments[i]
             val child = snapshot.firstOrNull { it.parentId == currentParentId && it.name == seg } ?: return null
             consumed += seg
-            if (child.type == VirtualNodeType.MAPPED_DIR) {
+            if (child.isRealMapping) {
                 val mountPath = "/" + consumed.joinToString("/")
                 val remaining = if (i + 1 < segments.size) segments.subList(i + 1, segments.size) else emptyList()
                 return ResolvedTarget.MappedTarget(
