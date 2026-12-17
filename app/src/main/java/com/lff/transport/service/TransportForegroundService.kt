@@ -92,6 +92,7 @@ class TransportForegroundService : Service() {
     private var guardJob: Job? = null
     private var treeSyncJob: Job? = null
     private var settingsSyncJob: Job? = null
+    private var hotReloadJob: Job? = null
     @Volatile
     private var liveNodes: List<com.lff.transport.data.model.VirtualNode> = emptyList()
     @Volatile
@@ -147,18 +148,20 @@ class TransportForegroundService : Service() {
                     }
                 }
             }
+            // 全局热重载：服务运行期间监听到任意设置项变动，防抖后自动平滑重启服务
             settingsSyncJob?.cancel()
             settingsSyncJob = serviceScope.launch {
                 settingsRepo.settingsFlow.collect { latest ->
-                    val needReload = latest.readOnly != liveSettings.readOnly ||
-                        latest.quickAccessAlwaysWritable != liveSettings.quickAccessAlwaysWritable ||
-                        latest.allowAnonymous != liveSettings.allowAnonymous ||
-                        latest.username != liveSettings.username ||
-                        latest.password != liveSettings.password
+                    val changed = latest != liveSettings
                     liveSettings = latest
                     currentSettings = latest
-                    if (needReload) {
-                        currentEngine?.onConfigChanged(liveSettings, liveNodes)
+                    if (changed && TransportServiceController.state.value.isRunning) {
+                        hotReloadJob?.cancel()
+                        hotReloadJob = serviceScope.launch {
+                            delay(350L)
+                            AppLogger.info(TAG, "检测到设置项变动，正在自动热重启服务...")
+                            startSharing()
+                        }
                     }
                 }
             }
@@ -171,9 +174,10 @@ class TransportForegroundService : Service() {
                 return@launch
             }
 
-            // 停止已有引擎以防重复启动
+            // 停止已有引擎并释放旧锁，再按最新设置启动
             currentEngine?.stop()
             currentEngine = null
+            releaseLocks()
 
             val onClientChanged: (Int) -> Unit = { count ->
                 val cur = TransportServiceController.state.value
@@ -298,6 +302,8 @@ class TransportForegroundService : Service() {
         treeSyncJob = null
         settingsSyncJob?.cancel()
         settingsSyncJob = null
+        hotReloadJob?.cancel()
+        hotReloadJob = null
         unregisterHotspotReceiver()
         releaseLocks()
 

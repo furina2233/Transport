@@ -356,6 +356,7 @@ class SmbRootEngine(
         private const val SMB_CONF_PATH = "/data/local/tmp/transport_smb/smb.conf"
         private const val SMB_PASSWD_PATH = "/data/local/tmp/transport_smb/smbpasswd"
         private const val SMB_LOG_PATH = "/data/local/tmp/transport_smb/smbd.log"
+        private const val QUICK_ACCESS_HIDDEN_SHARE = "__transport_qa__"
         private const val INTERNAL_SMB_PORT = 4450
     }
 
@@ -375,6 +376,10 @@ class SmbRootEngine(
                 error("未获取到 ROOT 权限，无法启动 SMB 映射")
             }
 
+            val settings = settingsProvider()
+            val nodes = nodesProvider()
+            val useMsdfsQuickAccess = shouldUseMsdfsQuickAccess(settings, nodes)
+
             // 1. 清理残留进程并准备隔离运行目录与符号链接虚拟目录树
             stopExistingSmbd()
             RootShellHelper.exec(
@@ -382,14 +387,13 @@ class SmbRootEngine(
                 "mkdir -p '$RUNTIME_DIR/lock' '$RUNTIME_DIR/state' '$RUNTIME_DIR/cache' '$RUNTIME_DIR/private' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'",
                 "chmod 755 '$RUNTIME_DIR' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'"
             )
-            buildSymlinkTree(nodesProvider())
+            buildSymlinkTree(nodes, useMsdfsQuickAccess)
 
             // 2. 定位内嵌静态 smbd 二进制
             val smbdBin = findSmbdBinary()
                 ?: error("未找到内嵌 SMB2/3 服务端二进制（libtransport_smb.so）")
 
-            val settings = settingsProvider()
-            val listenPort = writeSmbConfig(settings, nodesProvider())
+            val listenPort = writeSmbConfig(settings, nodes, useMsdfsQuickAccess)
 
             // 必须使用标准 -D 守护进程模式让 smbd 独立 setsid() 建新进程组，禁止传 --no-process-group
             val startRes = RootShellHelper.exec("'$smbdBin' -s '$SMB_CONF_PATH' -D")
@@ -416,11 +420,12 @@ class SmbRootEngine(
 
     override suspend fun onConfigChanged(settings: AppSettings, nodes: List<VirtualNode>) = withContext(Dispatchers.IO) {
         if (!isSmbdAlive()) return@withContext
+        val useMsdfsQuickAccess = shouldUseMsdfsQuickAccess(settings, nodes)
         RootShellHelper.exec("rm -rf '$MOUNT_ROOT'", "mkdir -p '$MOUNT_ROOT'", "chmod 755 '$MOUNT_ROOT'")
-        buildSymlinkTree(nodes)
-        writeSmbConfig(settings, nodes)
+        buildSymlinkTree(nodes, useMsdfsQuickAccess)
+        writeSmbConfig(settings, nodes, useMsdfsQuickAccess)
         reloadSmbd()
-        AppLogger.info(TAG, "SMB 配置与目录树已热重载（只读=${settings.readOnly}）")
+        AppLogger.info(TAG, "SMB 配置与目录树已热重载（只读=${settings.readOnly}, 快速访问可写=${settings.quickAccessAlwaysWritable}）")
     }
 
     override suspend fun stop() = withContext(Dispatchers.IO) {
@@ -438,9 +443,25 @@ class SmbRootEngine(
         AppLogger.info(TAG, "SMB 服务已停止并清理临时目录")
     }
 
-    private suspend fun writeSmbConfig(settings: AppSettings, nodes: List<VirtualNode>): Int {
-        val onlyQuickAccess = nodes.any { it.type == VirtualNodeType.QUICK_ACCESS_DIR } &&
-            nodes.none { it.type == VirtualNodeType.MAPPED_DIR }
+    private fun isQuickAccessNode(node: VirtualNode): Boolean =
+        node.type == VirtualNodeType.QUICK_ACCESS_DIR ||
+            node.realPath == com.lff.transport.core.vfs.QuickAccessHelper.QUICK_ACCESS_PATH
+
+    private fun shouldUseMsdfsQuickAccess(settings: AppSettings, nodes: List<VirtualNode>): Boolean {
+        if (!settings.readOnly || !settings.quickAccessAlwaysWritable) return false
+        val hasQuickAccess = nodes.any { isQuickAccessNode(it) }
+        val hasOtherMapped = nodes.any { it.isRealMapping && !isQuickAccessNode(it) }
+        return hasQuickAccess && hasOtherMapped
+    }
+
+    private suspend fun writeSmbConfig(
+        settings: AppSettings,
+        nodes: List<VirtualNode>,
+        useMsdfsQuickAccess: Boolean
+    ): Int {
+        val hasQuickAccess = nodes.any { isQuickAccessNode(it) }
+        val hasOtherMapped = nodes.any { it.isRealMapping && !isQuickAccessNode(it) }
+        val onlyQuickAccess = hasQuickAccess && !hasOtherMapped
         val effectiveMainReadOnly = settings.readOnly && !(settings.quickAccessAlwaysWritable && onlyQuickAccess)
         val readOnlyFlag = if (effectiveMainReadOnly) "yes" else "no"
         val guestFlag = if (settings.allowAnonymous) "yes" else "no"
@@ -461,14 +482,19 @@ class SmbRootEngine(
 
         val listenPort = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
         val shareAuthLine = if (!settings.allowAnonymous) "  valid users = $authUser" else ""
-        val extraQuickShare = if (settings.readOnly && settings.quickAccessAlwaysWritable && !onlyQuickAccess) {
-            val quickNode = nodes.firstOrNull { it.type == VirtualNodeType.QUICK_ACCESS_DIR }
+        val msdfsRootLine = if (useMsdfsQuickAccess) "  msdfs root = yes" else ""
+
+        // 当同时存在普通只读映射目录与可写快速访问目录时，通过 MSDFS 透明重定向快速访问目录到隐藏可写共享
+        val hiddenQuickShare = if (useMsdfsQuickAccess) {
+            val quickNode = nodes.firstOrNull { isQuickAccessNode(it) }
             val quickBacking = quickNode?.realPath?.let { toRootBackingPath(it) } ?: "/data/media/0/Transport"
+            val escBacking = RootShellHelper.escapeSingleQuotes(quickBacking)
+            RootShellHelper.exec("mkdir -p '$escBacking'")
             """
 
-            [${shareName}-QuickAccess]
+            [$QUICK_ACCESS_HIDDEN_SHARE]
               path = $quickBacking
-              browseable = yes
+              browseable = no
               read only = no
               guest ok = $guestFlag
               force user = root
@@ -493,6 +519,7 @@ class SmbRootEngine(
               map to guest = $mapToGuest
               guest account = root
               passdb backend = smbpasswd:$SMB_PASSWD_PATH
+              host msdfs = yes
               allow insecure wide links = yes
               unix extensions = no
               smb ports = $listenPort
@@ -522,8 +549,9 @@ class SmbRootEngine(
               force user = root
               create mask = 0664
               directory mask = 0775
+            $msdfsRootLine
             $shareAuthLine
-            $extraQuickShare
+            $hiddenQuickShare
         """.trimIndent()
 
         val escConf = RootShellHelper.escapeSingleQuotes(confContent)
@@ -579,9 +607,10 @@ class SmbRootEngine(
     }
 
     /**
-     * 使用符号链接构建虚拟目录树，并将 /storage/emulated/0 映射为底层 /data/media/0 以绕过 FUSE
+     * 使用符号链接构建虚拟目录树，并将 /storage/emulated/0 映射为底层 /data/media/0 以绕过 FUSE；
+     * 在只读+快速访问可写混合模式下，将快速访问节点指向 MSDFS 可写共享目标
      */
-    private suspend fun buildSymlinkTree(nodes: List<VirtualNode>) {
+    private suspend fun buildSymlinkTree(nodes: List<VirtualNode>, useMsdfsQuickAccess: Boolean) {
         val nodeById = nodes.associateBy { it.id }
 
         fun buildVirtualRelativePath(node: VirtualNode): String {
@@ -603,16 +632,20 @@ class SmbRootEngine(
 
         for (node in nodes.filter { it.isRealMapping }) {
             val rawReal = node.realPath ?: continue
-            val backingPath = toRootBackingPath(rawReal)
             val rel = buildVirtualRelativePath(node)
             val linkPath = "$MOUNT_ROOT/$rel"
             val parentDir = linkPath.substringBeforeLast('/')
             val escParent = RootShellHelper.escapeSingleQuotes(parentDir)
-            val escSrc = RootShellHelper.escapeSingleQuotes(backingPath)
             val escLink = RootShellHelper.escapeSingleQuotes(linkPath)
+            val linkTarget = if (useMsdfsQuickAccess && isQuickAccessNode(node)) {
+                "msdfs:$bindIp\\$QUICK_ACCESS_HIDDEN_SHARE"
+            } else {
+                toRootBackingPath(rawReal)
+            }
+            val escTarget = RootShellHelper.escapeSingleQuotes(linkTarget)
             RootShellHelper.exec(
                 "mkdir -p '$escParent'",
-                "ln -sfn '$escSrc' '$escLink'"
+                "ln -sfn '$escTarget' '$escLink'"
             )
         }
     }

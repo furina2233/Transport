@@ -90,7 +90,9 @@ class VirtualFileSystem(
     private fun isMountWritable(node: VirtualNode): Boolean {
         if (!node.isRealMapping) return false
         if (!readOnly) return true
-        return quickAccessAlwaysWritable && node.type == VirtualNodeType.QUICK_ACCESS_DIR
+        val isQuickAccess = node.type == VirtualNodeType.QUICK_ACCESS_DIR ||
+            node.realPath == QuickAccessHelper.QUICK_ACCESS_PATH
+        return quickAccessAlwaysWritable && isQuickAccess
     }
     fun getEntry(virtualPath: String): VfsEntry? {
         val norm = normalizePath("/", virtualPath)
