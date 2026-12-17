@@ -70,7 +70,11 @@ flowchart TD
 - **主题与 Edge-to-Edge**：
   - `MainActivity` 中调用 `enableEdgeToEdge()`，根容器使用 Material 3 `Scaffold`，顶部栏与底部 `NavigationBar` 正确消费 `WindowInsets`，内容区域延伸至状态栏与导航栏下方。
 
-### 3.2 主页（HomeScreen）
+### 3.2 启动权限检测与主页（HomeScreen）
+- **管理所有文件权限检测**：
+  - 每次进入应用（`Lifecycle.Event.ON_START`）检测一次 `Environment.isExternalStorageManager()`（`minSdk = 30` 原生支持）。
+  - 未授权时弹出 Material 3 `AlertDialog`，提供**确定**（关闭弹窗继续使用）和**跳转**两个按钮。
+  - 点击**跳转**时，优先尝试拉起本应用专属设置页 `Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))`；若失败则兜底拉起系统总入口 `Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)`，均不可用时给出提示。
 - **核心交互**：
   - 中央放置大尺寸圆形启动/停止按钮（直径约 `160.dp`–`180.dp`），未运行时呈现启动态，运行中呈现呼吸动效与停止态。
   - 按钮下方展示运行状态文本：
@@ -164,7 +168,7 @@ flowchart TD
 - 网络与状态：`INTERNET`、`ACCESS_NETWORK_STATE`、`ACCESS_WIFI_STATE`、`CHANGE_WIFI_MULTICAST_STATE`
 - 前台服务与通知：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_DATA_SYNC`、`POST_NOTIFICATIONS`（Android 13+ 运行时申请）
 - 省电白名单：`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`
-- 存储访问：常规模式以 SAF 持久化 URI 权限为主；可选声明 `MANAGE_EXTERNAL_STORAGE` 作为高性能直读加速开关。
+- 存储访问：声明 `MANAGE_EXTERNAL_STORAGE` 并在每次进入应用时检测引导授权，已授权时优先使用原生 `java.io.File` 通道以提升目录遍历与传输性能；未授权时仍可通过 SAF 持久化 URI 权限访问所选目录。
 
 ---
 
