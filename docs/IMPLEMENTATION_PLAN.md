@@ -47,9 +47,9 @@ flowchart TD
 
 - `ui/theme/`：Material 3 亮/暗配色方案（清新浅蓝主色调，避免深蓝紫与深蓝青）、排版与 Edge-to-Edge 封装。
 - `ui/components/`：浅蓝纸飞机与向心呼吸圆点动画图标、通用弹窗、分段选择卡片。
-- `ui/home/`：主页界面与 `HomeViewModel`。
-- `ui/config/`：配置页界面、路径面包屑、文件夹列表与 `ConfigViewModel`。
-- `ui/settings/`：设置页界面（运行模式卡片、映射方式卡片、关于卡片）与 `SettingsViewModel`。
+- `ui/homepage/`：主页界面与 `HomeViewModel`（`ui/` 下各页面子包统一带 `page` 后缀）。
+- `ui/configpage/`：配置页界面、路径面包屑、文件夹列表与 `ConfigViewModel`。
+- `ui/settingspage/`：设置页界面（运行模式卡片、映射方式卡片、允许所有分区卡片、关于卡片）与 `SettingsViewModel`。
 - `data/model/`：虚拟节点模型（`VirtualNode`）、运行模式枚举、ROOT 映射配置模型。
 - `data/repository/`：配置仓库与虚拟目录树持久化仓库。
 - `core/hotspot/`：热点状态监听、热点网卡识别与 IPv4 提取。
