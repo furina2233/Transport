@@ -241,6 +241,30 @@ fun SettingsPage(
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
+                        // 简要说明当前所选映射方式的后台耗电速度与文件传输效率
+                        val mappingSummary = when (selectedRootMapping) {
+                            RootMappingMode.SMB ->
+                                "后台耗电：较低（原生服务空载占用低，含少量会话保活）；传输效率：极高（绕过 FUSE 直读底层存储，支持直接打开与编辑文件）。"
+
+                            RootMappingMode.MDNS -> if (mdnsProtocol == RootTransportProtocol.SMB) {
+                                "后台耗电：较高（需长期持有组播锁响应 .local 解析，无线模块唤醒更频繁）；传输效率：极高（SMB 协议支持直接打开与编辑文件）。"
+                            } else {
+                                "后台耗电：较高（需长期持有组播锁响应 .local 解析，无线模块唤醒更频繁）；传输效率：高（FTP 顺序传输稳定流畅）。"
+                            }
+
+                            RootMappingMode.FIXED_IP -> if (fixedIpProtocol == RootTransportProtocol.SMB) {
+                                "后台耗电：较低（固定 IP 仅在启停时配置一次，运行期无额外轮询）；传输效率：极高（SMB 协议支持直接打开与编辑文件）。"
+                            } else {
+                                "后台耗电：极低（固定 IP 仅在启停时配置一次，空载几乎无额外占用）；传输效率：高（FTP 直读通道开销低）。"
+                            }
+                        }
+                        Text(
+                            text = mappingSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
                         when (selectedRootMapping) {
                             RootMappingMode.SMB -> {
                                 OutlinedTextField(
