@@ -5,23 +5,26 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- 外侧单圈平面圆点（10 颗均匀环绕，平面浅蓝色） -->
-    <path android:fillColor="#79B4E2" android:pathData="M54,24m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
-    <path android:fillColor="#79B4E2" android:pathData="M71.63,29.73m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
-    <path android:fillColor="#79B4E2" android:pathData="M82.53,44.73m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
-    <path android:fillColor="#79B4E2" android:pathData="M82.53,63.27m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
-    <path android:fillColor="#79B4E2" android:pathData="M71.63,78.27m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
-    <path android:fillColor="#79B4E2" android:pathData="M54,84m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
-    <path android:fillColor="#79B4E2" android:pathData="M36.37,78.27m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
-    <path android:fillColor="#79B4E2" android:pathData="M25.47,63.27m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
-    <path android:fillColor="#79B4E2" android:pathData="M25.47,44.73m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
-    <path android:fillColor="#79B4E2" android:pathData="M36.37,29.73m-3.0,0a3.0,3.0 0 1,0 6.0,0a3.0,3.0 0 1,0 -6.0,0" />
+    <!-- 外侧单圈平面圆点（向中心收缩至半径 26.5） -->
+    <path android:fillColor="#79B4E2" android:pathData="M54.0,27.5m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
+    <path android:fillColor="#79B4E2" android:pathData="M69.58,32.56m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
+    <path android:fillColor="#79B4E2" android:pathData="M79.20,45.81m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
+    <path android:fillColor="#79B4E2" android:pathData="M79.20,62.19m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
+    <path android:fillColor="#79B4E2" android:pathData="M69.58,75.44m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
+    <path android:fillColor="#79B4E2" android:pathData="M54.0,80.5m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
+    <path android:fillColor="#79B4E2" android:pathData="M38.42,75.44m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
+    <path android:fillColor="#79B4E2" android:pathData="M28.80,62.19m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
+    <path android:fillColor="#79B4E2" android:pathData="M28.80,45.81m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
+    <path android:fillColor="#79B4E2" android:pathData="M38.42,32.56m-2.7,0a2.7,2.7 0 1,0 5.4,0a2.7,2.7 0 1,0 -5.4,0" />
 
-    <!-- 中心平面折纸风格纸飞机（左翼浅蓝、右翼微深形成平面折纸分面） -->
+    <!-- 中心平面浅蓝色纸飞机 -->
     <path
         android:fillColor="#64A6DE"
-        android:pathData="M57.5,35.5 L38.5,69.5 L53.5,62.5 Z" />
+        android:pathData="M70.38,38.46 L36.78,51.65 L49.13,56.86 L65.59,43.58 L52.82,58.54 L63.91,63.41 Z" />
     <path
         android:fillColor="#4A89C4"
-        android:pathData="M57.5,35.5 L53.5,62.5 L66.5,69.5 Z" />
+        android:pathData="M49.13,56.86 L51.82,68.45 L57.70,60.72 L52.82,58.54 Z" />
+    <path
+        android:fillColor="#8CC1EA"
+        android:pathData="M70.38,38.46 L36.78,51.65 L49.13,56.86 Z" />
 </vector>
