@@ -158,8 +158,8 @@ flowchart TD
 ### 4.3 ROOT 模式三大映射方式
 
 #### 1. SMB 映射
-- **目录树构建**：服务启动时在应用受控挂载目录（如 `/data/local/tmp/transport_mnt`）按配置页结构创建虚拟文件夹，并对每个 `MAPPED_DIR` 执行 `mount --bind "<真实路径>" "<挂载路径>"`；服务停止时按逆序执行 `umount -l` 并清理临时空目录。
-- **SMB2/3 服务与端口**：将支持 `arm64-v8a` / `armeabi-v7a` 的轻量 SMB2/3 服务端二进制打包至 `jniLibs/<abi>/libtransport_smb.so`，通过 `libsu` 以 root 权限启动，动态生成配置指向挂载根目录并启用 `SMB2` 最低协议版本；端口可直接绑定 `445` 或监听高端口（如 `4450`）并配合 `iptables -t nat -A PREROUTING -i <ap_iface> -p tcp --dport 445 -j REDIRECT --to-ports 4450`，停服时自动删除对应 `iptables` 规则。
+- **目录树构建**：服务启动时在应用受控运行目录（`/data/local/tmp/transport_smb/mnt`）按配置页结构创建普通虚拟文件夹，并为每个 `MAPPED_DIR` 创建指向底层真实物理路径（`/storage/emulated/0` 自动映射为 `/data/media/0` 绕过 FUSE）的符号链接，配合 Samba `follow symlinks` 与 `wide links` 透明穿透，避免 `mount`/`umount` 影响 Android 系统存储挂载树。
+- **SMB2/3 服务与端口**：内置 `arm64-v8a` 完全静态编译的 Samba `smbd`（`jniLibs/arm64-v8a/libtransport_smb.so`），通过 `libsu` 以 root 权限直接监听 TCP 445 端口并动态生成 `smb.conf` 与 `smbpasswd`（支持只读/读写、匿名与 NTLMv2 账号密码），停服时按 PID 文件精准终止进程并清理临时符号链接树。
 
 #### 2. mDNS 映射
 - 获取 `WifiManager.MulticastLock`，使用 `JmDNS.create(hotspotInetAddress, hostName)` 显式绑定热点网卡 IP，发布主机名（如 `transport.local`）及 `_ftp._tcp.local.`（或 `_smb._tcp.local.`）服务记录。

@@ -286,7 +286,7 @@ class FixedIpRootEngine(
 }
 
 /**
- * ROOT 模式：SMB2/3 映射引擎（通过 mount --bind 还原虚拟目录树，结合内嵌静态 smbd 与 445 端口转发）
+ * ROOT 模式：SMB2/3 映射引擎（通过符号链接还原虚拟目录树，避免 mount/umount 影响系统存储挂载，结合内嵌静态 smbd 提供服务）
  */
 class SmbRootEngine(
     private val context: Context,
@@ -299,13 +299,13 @@ class SmbRootEngine(
         private const val RUNTIME_DIR = "/data/local/tmp/transport_smb"
         private const val MOUNT_ROOT = "/data/local/tmp/transport_smb/mnt"
         private const val SMB_CONF_PATH = "/data/local/tmp/transport_smb/smb.conf"
+        private const val SMB_PID_PATH = "/data/local/tmp/transport_smb/smbd-smb.conf.pid"
         private const val SMB_PASSWD_PATH = "/data/local/tmp/transport_smb/smbpasswd"
         private const val SMB_LOG_PATH = "/data/local/tmp/transport_smb/smbd.log"
         private const val INTERNAL_SMB_PORT = 4450
     }
 
-    private val mountedTargets = mutableListOf<String>()
-    private var port445Forwarded = false
+    private var portRuleAdded = false
     private val shareName = settings.smbShareName.trim().ifBlank { "Transport" }
 
     override val activePort: Int = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
@@ -317,12 +317,14 @@ class SmbRootEngine(
                 error("未获取到 ROOT 权限，无法启动 SMB 映射")
             }
 
-            // 1. 准备隔离运行目录与虚拟目录树 mount --bind
+            // 1. 清理残留进程并准备隔离运行目录与符号链接虚拟目录树
+            stopExistingSmbd()
             RootShellHelper.exec(
+                "rm -rf '$MOUNT_ROOT'",
                 "mkdir -p '$RUNTIME_DIR/lock' '$RUNTIME_DIR/state' '$RUNTIME_DIR/cache' '$RUNTIME_DIR/private' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'",
                 "chmod 755 '$RUNTIME_DIR' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'"
             )
-            buildBindMountTree()
+            buildSymlinkTree()
 
             // 2. 定位内嵌静态 smbd 二进制
             val smbdBin = findSmbdBinary()
@@ -346,7 +348,7 @@ class SmbRootEngine(
                 RootShellHelper.exec(": > '$SMB_PASSWD_PATH'", "chmod 600 '$SMB_PASSWD_PATH'")
             }
 
-            // ROOT 进程可直接监听 445 端口，无需额外 NAT 转发
+            // ROOT 进程可直接监听 445 端口；启用 wide links 以安全穿透符号链接虚拟目录树
             val listenPort = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
             val shareAuthLine = if (!settings.allowAnonymous) "  valid users = $authUser" else ""
             val confContent = """
@@ -363,6 +365,8 @@ class SmbRootEngine(
                   map to guest = $mapToGuest
                   guest account = root
                   passdb backend = smbpasswd:$SMB_PASSWD_PATH
+                  allow insecure wide links = yes
+                  unix extensions = no
                   smb ports = $listenPort
                   interfaces = ${hotspot.ipAddress} 127.0.0.1
                   bind interfaces only = yes
@@ -385,6 +389,8 @@ class SmbRootEngine(
                   browseable = yes
                   read only = $readOnlyFlag
                   guest ok = $guestFlag
+                  follow symlinks = yes
+                  wide links = yes
                   force user = root
                   create mask = 0664
                   directory mask = 0775
@@ -393,12 +399,11 @@ class SmbRootEngine(
 
             val escConf = RootShellHelper.escapeSingleQuotes(confContent)
             val startRes = RootShellHelper.exec(
-                "pkill -f '$SMB_CONF_PATH' 2>/dev/null || true",
                 "printf '%s\\n' '$escConf' > '$SMB_CONF_PATH'",
                 "'$smbdBin' -s '$SMB_CONF_PATH' -D --no-process-group"
             )
             kotlinx.coroutines.delay(500L)
-            val alive = RootShellHelper.exec("pgrep -f '$SMB_CONF_PATH'").out.isNotEmpty()
+            val alive = isSmbdAlive()
             if (!startRes.isSuccess || !alive) {
                 val logTail = RootShellHelper.exec("tail -n 20 '$SMB_LOG_PATH' 2>/dev/null").out.joinToString("\n")
                 AppLogger.error(TAG, "smbd 未能正常驻留 (code=${startRes.code}): $logTail")
@@ -410,7 +415,7 @@ class SmbRootEngine(
                 val fwd = RootShellHelper.exec(
                     "iptables -C INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || iptables -I INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT"
                 )
-                port445Forwarded = fwd.isSuccess
+                portRuleAdded = fwd.isSuccess
             }
             AppLogger.info(TAG, "SMB 服务已启动: $mappingAddress (port=$listenPort, bin=$smbdBin)")
         }.onFailure {
@@ -419,27 +424,56 @@ class SmbRootEngine(
     }
 
     override suspend fun stop() = withContext(Dispatchers.IO) {
-        RootShellHelper.exec("pkill -f '$SMB_CONF_PATH' 2>/dev/null || true")
-        if (port445Forwarded && hotspot.interfaceName.isNotBlank()) {
+        stopExistingSmbd()
+        if (portRuleAdded && hotspot.interfaceName.isNotBlank()) {
             val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
             val listenPort = if (settings.smbForwardPort445) 445 else INTERNAL_SMB_PORT
             RootShellHelper.exec(
                 "iptables -D INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || true"
             )
-            port445Forwarded = false
+            portRuleAdded = false
         }
-        // 按逆序卸载全部 mount --bind 挂载点
-        for (target in mountedTargets.asReversed()) {
-            val esc = RootShellHelper.escapeSingleQuotes(target)
-            RootShellHelper.exec("umount -l '$esc' 2>/dev/null || true")
-        }
-        mountedTargets.clear()
-        RootShellHelper.exec("rm -rf '$RUNTIME_DIR'")
-        AppLogger.info(TAG, "SMB 映射与目录挂载已清理")
+        // 仅清理符号链接树与临时运行文件，不会触及任何目标真实目录
+        RootShellHelper.exec("rm -rf '$MOUNT_ROOT' '$SMB_CONF_PATH' '$SMB_PASSWD_PATH'")
+        AppLogger.info(TAG, "SMB 服务已停止并清理临时目录")
     }
 
-    private suspend fun buildBindMountTree() {
-        RootShellHelper.exec("mkdir -p '$MOUNT_ROOT'")
+    private suspend fun stopExistingSmbd() {
+        RootShellHelper.exec(
+            """
+            for pf in '$RUNTIME_DIR'/*.pid; do
+              if [ -f "${'$'}pf" ]; then
+                PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
+                if [ -n "${'$'}PID" ] && [ "${'$'}PID" -gt 1 ] 2>/dev/null; then
+                  kill -TERM "${'$'}PID" 2>/dev/null || true
+                fi
+                rm -f "${'$'}pf"
+              fi
+            done
+            """.trimIndent()
+        )
+    }
+
+    private suspend fun isSmbdAlive(): Boolean {
+        val res = RootShellHelper.exec(
+            """
+            for pf in '$RUNTIME_DIR'/*.pid; do
+              if [ -f "${'$'}pf" ]; then
+                PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
+                if [ -n "${'$'}PID" ] && kill -0 "${'$'}PID" 2>/dev/null; then
+                  echo "${'$'}PID"
+                fi
+              fi
+            done
+            """.trimIndent()
+        )
+        return res.out.any { it.isNotBlank() }
+    }
+
+    /**
+     * 使用符号链接构建虚拟目录树，并将 /storage/emulated/0 映射为底层 /data/media/0 以绕过 FUSE
+     */
+    private suspend fun buildSymlinkTree() {
         val nodeById = nodes.associateBy { it.id }
 
         fun buildVirtualRelativePath(node: VirtualNode): String {
@@ -452,23 +486,37 @@ class SmbRootEngine(
             return chain.asReversed().joinToString("/")
         }
 
-        for (node in nodes) {
+        // 先创建全部普通虚拟目录
+        for (node in nodes.filter { it.type == VirtualNodeType.VIRTUAL_DIR }) {
             val rel = buildVirtualRelativePath(node)
-            val mountPoint = "$MOUNT_ROOT/$rel"
-            val escTarget = RootShellHelper.escapeSingleQuotes(mountPoint)
-            RootShellHelper.exec("mkdir -p '$escTarget'")
-
-            if (node.type == VirtualNodeType.MAPPED_DIR) {
-                val realPath = node.realPath ?: continue
-                val escSrc = RootShellHelper.escapeSingleQuotes(realPath)
-                val res = RootShellHelper.exec("mount --bind '$escSrc' '$escTarget'")
-                if (res.isSuccess) {
-                    mountedTargets += mountPoint
-                } else {
-                    AppLogger.warn(TAG, "mount --bind 失败: $realPath -> $mountPoint")
-                }
-            }
+            val dirPath = "$MOUNT_ROOT/$rel"
+            val escDir = RootShellHelper.escapeSingleQuotes(dirPath)
+            RootShellHelper.exec("mkdir -p '$escDir'")
         }
+
+        // 再为每个映射目录创建指向真实物理路径的符号链接
+        for (node in nodes.filter { it.type == VirtualNodeType.MAPPED_DIR }) {
+            val rawReal = node.realPath ?: continue
+            val backingPath = toRootBackingPath(rawReal)
+            val rel = buildVirtualRelativePath(node)
+            val linkPath = "$MOUNT_ROOT/$rel"
+            val parentDir = linkPath.substringBeforeLast('/')
+            val escParent = RootShellHelper.escapeSingleQuotes(parentDir)
+            val escSrc = RootShellHelper.escapeSingleQuotes(backingPath)
+            val escLink = RootShellHelper.escapeSingleQuotes(linkPath)
+            RootShellHelper.exec(
+                "mkdir -p '$escParent'",
+                "ln -sfn '$escSrc' '$escLink'"
+            )
+        }
+    }
+
+    private fun toRootBackingPath(path: String): String = when {
+        path == "/storage/emulated/0" -> "/data/media/0"
+        path.startsWith("/storage/emulated/0/") -> "/data/media/0/" + path.removePrefix("/storage/emulated/0/")
+        path == "/sdcard" -> "/data/media/0"
+        path.startsWith("/sdcard/") -> "/data/media/0/" + path.removePrefix("/sdcard/")
+        else -> path
     }
 
     private fun findSmbdBinary(): String? {
