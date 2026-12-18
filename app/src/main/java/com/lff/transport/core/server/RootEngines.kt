@@ -399,33 +399,32 @@ class SmbRootEngine(
         private const val INTERNAL_SMB_PORT = 4450
 
         /**
-         * 生成精准终止所有内嵌 smbd（含已建立连接派生的子工作进程）的脚本，仅匹配本应用独有的 libtransport_smb.so
+         * 生成精准终止所有内嵌 smbd（含已建立连接派生的子工作进程）的高效脚本，仅匹配 libtransport_smb.so
          */
         private fun buildStopAllSmbdScript(): String = """
+            FOUND=0
             for pf in '$RUNTIME_DIR'/*.pid; do
               [ -f "${'$'}pf" ] || continue
               [ "${'$'}pf" = "$WATCHDOG_PID_PATH" ] && continue
               PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
               if [ -n "${'$'}PID" ] && [ "${'$'}PID" -gt 1 ] 2>/dev/null; then
                 kill -TERM "${'$'}PID" 2>/dev/null || true
+                FOUND=1
               fi
               rm -f "${'$'}pf"
             done
-            for p in /proc/[0-9]*; do
-              PID=${'$'}{p#/proc/}
-              [ "${'$'}PID" -gt 1 ] 2>/dev/null || continue
-              if tr '\0' ' ' < "${'$'}p/cmdline" 2>/dev/null | grep -q 'libtransport_smb\.so'; then
+            for PID in ${'$'}(ps -A -o PID,ARGS 2>/dev/null | awk '/libtransport_smb\.so/ && !/awk/ {print ${'$'}1}'); do
+              if [ "${'$'}PID" -gt 1 ] 2>/dev/null; then
                 kill -TERM "${'$'}PID" 2>/dev/null || true
+                FOUND=1
               fi
             done
-            sleep 0.3 2>/dev/null || sleep 1
-            for p in /proc/[0-9]*; do
-              PID=${'$'}{p#/proc/}
-              [ "${'$'}PID" -gt 1 ] 2>/dev/null || continue
-              if tr '\0' ' ' < "${'$'}p/cmdline" 2>/dev/null | grep -q 'libtransport_smb\.so'; then
-                kill -KILL "${'$'}PID" 2>/dev/null || true
-              fi
-            done
+            if [ "${'$'}FOUND" = "1" ]; then
+              sleep 0.2 2>/dev/null || sleep 1
+              for PID in ${'$'}(ps -A -o PID,ARGS 2>/dev/null | awk '/libtransport_smb\.so/ && !/awk/ {print ${'$'}1}'); do
+                [ "${'$'}PID" -gt 1 ] 2>/dev/null && kill -KILL "${'$'}PID" 2>/dev/null || true
+              done
+            fi
         """.trimIndent()
 
         /**
@@ -436,13 +435,8 @@ class SmbRootEngine(
                 """
                 if [ -f '$CLEANUP_SCRIPT_PATH' ] || ls '$RUNTIME_DIR'/*.pid >/dev/null 2>&1; then
                   echo "found"
-                else
-                  for p in /proc/[0-9]*; do
-                    if tr '\0' ' ' < "${'$'}p/cmdline" 2>/dev/null | grep -q 'libtransport_smb\.so'; then
-                      echo "found"
-                      break
-                    fi
-                  done
+                elif ps -A -o ARGS 2>/dev/null | grep -q 'libtransport_smb\.so'; then
+                  echo "found"
                 fi
                 """.trimIndent()
             )
@@ -518,8 +512,14 @@ class SmbRootEngine(
 
                 // 必须使用标准 -D 守护进程模式让 smbd 独立 setsid() 建新进程组，禁止传 --no-process-group
                 val startRes = RootShellHelper.exec("'$smbdBin' -s '$SMB_CONF_PATH' -D")
-                delay(500L)
-                val alive = isSmbdAlive()
+                var alive = false
+                for (attempt in 0 until 6) {
+                    delay(80L)
+                    if (isSmbdAlive()) {
+                        alive = true
+                        break
+                    }
+                }
                 if (!startRes.isSuccess || !alive) {
                     val logTail = RootShellHelper.exec("tail -n 20 '$SMB_LOG_PATH' 2>/dev/null").out.joinToString("\n")
                     AppLogger.error(TAG, "smbd 未能正常驻留 (code=${startRes.code}): $logTail")
@@ -790,11 +790,13 @@ class SmbRootEngine(
             return chain.asReversed().joinToString("/")
         }
 
+        val cmds = mutableListOf<String>()
         for (node in nodes.filter { it.type == VirtualNodeType.VIRTUAL_DIR }) {
             val rel = buildVirtualRelativePath(node)
             val dirPath = "$shareRoot/$rel"
             val escDir = RootShellHelper.escapeSingleQuotes(dirPath)
-            RootShellHelper.exec("mkdir -p '$escDir'", "chmod 777 '$escDir'")
+            cmds += "mkdir -p '$escDir'"
+            cmds += "chmod 777 '$escDir'"
         }
 
         for (node in nodes.filter { it.isRealMapping }) {
@@ -806,11 +808,12 @@ class SmbRootEngine(
             val escParent = RootShellHelper.escapeSingleQuotes(parentDir)
             val escSrc = RootShellHelper.escapeSingleQuotes(backingPath)
             val escLink = RootShellHelper.escapeSingleQuotes(linkPath)
-            RootShellHelper.exec(
-                "mkdir -p '$escParent'",
-                "chmod 777 '$escParent'",
-                "ln -sfn '$escSrc' '$escLink'"
-            )
+            cmds += "mkdir -p '$escParent'"
+            cmds += "chmod 777 '$escParent'"
+            cmds += "ln -sfn '$escSrc' '$escLink'"
+        }
+        if (cmds.isNotEmpty()) {
+            RootShellHelper.exec(*cmds.toTypedArray())
         }
     }
 
