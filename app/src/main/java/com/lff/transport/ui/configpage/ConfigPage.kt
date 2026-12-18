@@ -1,5 +1,7 @@
 package com.lff.transport.ui.configpage
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.FileObserver
 import android.widget.Toast
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
@@ -82,6 +85,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.lff.transport.core.hotspot.HotspotMonitor
 import com.lff.transport.core.power.BatteryOptimizationHelper
+import com.lff.transport.core.vfs.ClipboardCopyItem
+import com.lff.transport.core.vfs.ClipboardFileHelper
 import com.lff.transport.core.vfs.PathResolver
 import com.lff.transport.core.vfs.QuickAccessHelper
 import com.lff.transport.data.model.AppSettings
@@ -164,6 +169,24 @@ fun ConfigPage(
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var pickerMode by remember { mutableStateOf<DirectoryPickerMode?>(null) }
     var virtualTargetPickerMode by remember { mutableStateOf<DirectoryPickerMode?>(null) }
+
+    // 仅在前台监听系统剪贴板变化，判断最新内容是否为文件或文件夹
+    var hasClipboardFile by remember { mutableStateOf(false) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
+            val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
+            }
+            cm?.addPrimaryClipChangedListener(listener)
+            try {
+                awaitCancellation()
+            } finally {
+                cm?.removePrimaryClipChangedListener(listener)
+            }
+        }
+    }
 
     // 仅在前台定时刷新热点 IP
     var foregroundHotspotIp by remember { mutableStateOf("") }
@@ -329,28 +352,70 @@ fun ConfigPage(
         it.effectiveType == VirtualNodeType.QUICK_ACCESS_DIR
     }
 
+    // 执行系统剪贴板粘贴逻辑
+    val performPasteFromClipboard: () -> Unit = {
+        scope.launch {
+            ClipboardFileHelper.pasteFromSystemClipboard(
+                context = context,
+                targetVirtualDirId = currentVirtualDirId,
+                targetRealDir = currentRealDir,
+                treeRepository = treeRepository
+            ).onSuccess { count ->
+                selectedKeys = emptySet()
+                realReloadTick += 1
+                Toast.makeText(context, "已粘贴 $count 项", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "粘贴失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     // 多选状态下向 MainActivity 注册覆盖在底部 Tab 栏之上的下方功能栏（与底部 Tab 栏等高）
-    LaunchedEffect(isSelectionMode, canCopy, canMove, canRename, canRemove, canDelete, selectedEntries) {
+    LaunchedEffect(
+        isSelectionMode,
+        canCopy,
+        hasClipboardFile,
+        canMove,
+        canRename,
+        canRemove,
+        canDelete,
+        selectedEntries
+    ) {
         if (!isSelectionMode) {
             onSelectionBottomBarChanged(null)
         } else {
             onSelectionBottomBarChanged {
                 SelectionBottomActionBar(
                     canCopy = canCopy,
+                    canPaste = hasClipboardFile,
                     canMove = canMove,
                     canRename = canRename,
                     canRemove = canRemove,
                     canDelete = canDelete,
                     onCopy = {
-                        val allVirtualDirs = selectedEntries.all {
-                            it is ConfigListEntry.VirtualItem && it.node.type == VirtualNodeType.VIRTUAL_DIR
+                        val copyItems = selectedEntries.mapNotNull { entry ->
+                            when (entry) {
+                                is ConfigListEntry.RealItem -> ClipboardCopyItem.RealFileOrDirItem(entry.file)
+                                is ConfigListEntry.VirtualItem -> {
+                                    if (entry.node.type == VirtualNodeType.VIRTUAL_DIR) {
+                                        ClipboardCopyItem.VirtualDirItem(entry.node.id, entry.node.name)
+                                    } else {
+                                        entry.node.realPath?.let { ClipboardCopyItem.RealFileOrDirItem(File(it)) }
+                                    }
+                                }
+                            }
                         }
-                        if (allVirtualDirs) {
-                            virtualTargetPickerMode = DirectoryPickerMode.COPY_TARGET
-                        } else {
-                            pickerMode = DirectoryPickerMode.COPY_TARGET
-                        }
+                        ClipboardFileHelper.copyToSystemClipboard(context, copyItems)
+                            .onSuccess { count ->
+                                hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
+                                selectedKeys = emptySet()
+                                Toast.makeText(context, "已复制 $count 项到系统剪贴板", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "复制失败", Toast.LENGTH_SHORT).show()
+                            }
                     },
+                    onPaste = performPasteFromClipboard,
                     onMove = {
                         val allVirtualItems = selectedEntries.all { it is ConfigListEntry.VirtualItem }
                         if (allVirtualItems) {
@@ -439,7 +504,7 @@ fun ConfigPage(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 actions = {
-                    if (openedMountNode == null || openedMountNode?.type == VirtualNodeType.QUICK_ACCESS_DIR) {
+                    if (openedMountNode == null || openedMountNode?.type == VirtualNodeType.QUICK_ACCESS_DIR || hasClipboardFile) {
                         Box {
                             IconButton(onClick = { showAddMenu = true }) {
                                 Icon(imageVector = Icons.Default.Add, contentDescription = "添加")
@@ -448,17 +513,31 @@ fun ConfigPage(
                                 expanded = showAddMenu,
                                 onDismissRequest = { showAddMenu = false }
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text("添加文件夹") },
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showAddMenu = false
-                                        newFolderName = ""
-                                        showNewFolderDialog = true
-                                    }
-                                )
+                                if (hasClipboardFile) {
+                                    DropdownMenuItem(
+                                        text = { Text("粘贴") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.ContentPaste, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showAddMenu = false
+                                            performPasteFromClipboard()
+                                        }
+                                    )
+                                }
+                                if (openedMountNode == null || openedMountNode?.type == VirtualNodeType.QUICK_ACCESS_DIR) {
+                                    DropdownMenuItem(
+                                        text = { Text("添加文件夹") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showAddMenu = false
+                                            newFolderName = ""
+                                            showNewFolderDialog = true
+                                        }
+                                    )
+                                }
                                 if (openedMountNode == null) {
                                     DropdownMenuItem(
                                         text = { Text("添加要映射的文件夹") },
@@ -1056,11 +1135,13 @@ private fun ConfigEntryRow(
 @Composable
 private fun SelectionBottomActionBar(
     canCopy: Boolean,
+    canPaste: Boolean,
     canMove: Boolean,
     canRename: Boolean,
     canRemove: Boolean,
     canDelete: Boolean,
     onCopy: () -> Unit,
+    onPaste: () -> Unit,
     onMove: () -> Unit,
     onRename: () -> Unit,
     onRemove: () -> Unit,
@@ -1085,6 +1166,13 @@ private fun SelectionBottomActionBar(
                 label = "复制",
                 enabled = canCopy,
                 onClick = onCopy,
+                modifier = Modifier.weight(1f)
+            )
+            BottomActionItem(
+                icon = Icons.Outlined.ContentPaste,
+                label = "粘贴",
+                enabled = canPaste,
+                onClick = onPaste,
                 modifier = Modifier.weight(1f)
             )
             BottomActionItem(
