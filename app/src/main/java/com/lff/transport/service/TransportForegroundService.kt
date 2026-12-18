@@ -60,18 +60,30 @@ object TransportServiceController {
     }
 
     fun startService(context: Context) {
+        _state.value = _state.value.copy(isTransitioning = true, statusMessage = "")
         val intent = Intent(context, TransportForegroundService::class.java).apply {
             action = TransportForegroundService.ACTION_START
         }
-        ContextCompat.startForegroundService(context, intent)
+        runCatching {
+            ContextCompat.startForegroundService(context, intent)
+        }.onFailure { err ->
+            _state.value = _state.value.copy(
+                isRunning = false,
+                isTransitioning = false,
+                statusMessage = err.message ?: "启动服务失败"
+            )
+        }
     }
 
     fun stopService(context: Context) {
-        if (!_state.value.isRunning) return
+        if (!_state.value.isRunning && !_state.value.isTransitioning) return
+        _state.value = _state.value.copy(isTransitioning = true)
         val intent = Intent(context, TransportForegroundService::class.java).apply {
             action = TransportForegroundService.ACTION_STOP
         }
-        runCatching { context.startService(intent) }
+        runCatching { context.startService(intent) }.onFailure {
+            _state.value = ServiceRuntimeState(isRunning = false, isTransitioning = false)
+        }
     }
 }
 
@@ -252,6 +264,7 @@ class TransportForegroundService : Service() {
 
                 val runningState = ServiceRuntimeState(
                     isRunning = true,
+                    isTransitioning = false,
                     mappingAddress = engine.mappingAddress,
                     activePort = engine.activePort,
                     activeClientCount = 0,

@@ -136,6 +136,7 @@ data class VirtualNode(
  */
 data class ServiceRuntimeState(
     val isRunning: Boolean = false,
+    val isTransitioning: Boolean = false,
     val mappingAddress: String = "",
     val activePort: Int = 0,
     val activeClientCount: Int = 0,

@@ -82,7 +82,9 @@ fun HomePage(
             } else {
                 BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             },
+            enabled = !runtimeState.isTransitioning,
             onClick = {
+                if (runtimeState.isTransitioning) return@Surface
                 if (runtimeState.isRunning) {
                     TransportServiceController.stopService(context)
                 } else {
@@ -105,6 +107,7 @@ fun HomePage(
             ) {
                 PaperPlaneBreathingIcon(
                     isAnimating = runtimeState.isRunning,
+                    isTransitioning = runtimeState.isTransitioning,
                     modifier = Modifier.size(152.dp)
                 )
             }
@@ -113,7 +116,12 @@ fun HomePage(
         Spacer(modifier = Modifier.height(16.dp))
 
         Text(
-            text = if (runtimeState.isRunning) "点击停止" else "点击启动",
+            text = when {
+                runtimeState.isTransitioning && runtimeState.isRunning -> "正在停止..."
+                runtimeState.isTransitioning -> "正在启动..."
+                runtimeState.isRunning -> "点击停止"
+                else -> "点击启动"
+            },
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
