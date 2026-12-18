@@ -53,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -74,6 +75,7 @@ import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.model.ServiceRuntimeState
 import com.lff.transport.data.model.ThemeMode
 import com.lff.transport.data.repository.SettingsRepository
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -91,12 +93,13 @@ fun SettingsPage(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val windowInfo = LocalWindowInfo.current
     val scope = rememberCoroutineScope()
 
     // 运行模式卡片草稿状态
     var selectedRunMode by remember(settings.runMode) { mutableStateOf(settings.runMode) }
 
-    // 运行环境检测项实时状态（返回页面时自动刷新）
+    // 运行环境检测项实时状态（返回应用或窗口重新获得焦点时自动刷新）
     var isIgnoringBattery by remember {
         mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
     }
@@ -110,20 +113,32 @@ fun SettingsPage(
     fun refreshRuntimeChecks() {
         isIgnoringBattery = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
         hasAllFilesAccess = BatteryOptimizationHelper.hasAllFilesAccess()
-        if (RootShellHelper.isRootGrantedCached()) {
-            isRootGranted = true
-        }
+        isRootGranted = RootShellHelper.isRootGrantedCached()
     }
 
+    // 返回应用（ON_START / ON_RESUME）时检测省电策略等权限状态并延迟复检，避免系统异步写入未及时生效
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
                 refreshRuntimeChecks()
+                scope.launch {
+                    delay(250L)
+                    refreshRuntimeChecks()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // 系统半透明权限弹窗（如忽略电池优化确认框）关闭后窗口重新获焦时同步刷新状态
+    LaunchedEffect(windowInfo.isWindowFocused) {
+        if (windowInfo.isWindowFocused) {
+            refreshRuntimeChecks()
+            delay(250L)
+            refreshRuntimeChecks()
         }
     }
 
