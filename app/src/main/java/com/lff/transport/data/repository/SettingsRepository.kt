@@ -99,8 +99,8 @@ class SettingsRepository(private val context: Context) {
     suspend fun updateRunMode(mode: RunMode) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.RUN_MODE] = mode.name
-            if (mode == RunMode.NORMAL) {
-                // 切回常规模式时自动关闭“允许所有分区”
+            if (mode != RunMode.ROOT) {
+                // 非 ROOT 模式下自动关闭“允许所有分区”
                 prefs[Keys.ALLOW_ALL_PARTITIONS] = false
             }
         }

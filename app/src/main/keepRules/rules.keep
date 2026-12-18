@@ -15,3 +15,9 @@
 # 保留 libsu 壳实现类
 -keep class com.topjohnwu.superuser.** { *; }
 -dontwarn com.topjohnwu.superuser.**
+
+# 保留 Shizuku API 与 UserService AIDL 桩
+-keep class rikka.shizuku.** { *; }
+-keep class com.lff.transport.shizuku.** { *; }
+-keep class com.lff.transport.core.shizuku.ShizukuFileService { *; }
+-dontwarn rikka.shizuku.**

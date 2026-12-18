@@ -206,7 +206,18 @@ class TransportForegroundService : Service() {
                     settingsProvider = settingsProvider,
                     nodesProvider = nodesProvider,
                     onClientCountChanged = onClientChanged,
-                    onActivity = onActivity
+                    onActivity = onActivity,
+                    allowShizukuAccess = false
+                )
+
+                RunMode.SHIZUKU -> NormalFtpEngine(
+                    context = applicationContext,
+                    hotspot = hotspot,
+                    settingsProvider = settingsProvider,
+                    nodesProvider = nodesProvider,
+                    onClientCountChanged = onClientChanged,
+                    onActivity = onActivity,
+                    allowShizukuAccess = true
                 )
 
                 RunMode.ROOT -> when (settings.rootMappingMode) {

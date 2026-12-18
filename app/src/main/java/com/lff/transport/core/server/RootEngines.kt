@@ -30,7 +30,7 @@ interface ShareEngine {
 }
 
 /**
- * 常规模式：FTP 映射引擎
+ * 常规模式 / Shizuku 模式：FTP 映射引擎
  */
 class NormalFtpEngine(
     private val context: Context,
@@ -38,7 +38,8 @@ class NormalFtpEngine(
     private val settingsProvider: () -> AppSettings,
     private val nodesProvider: () -> List<VirtualNode>,
     private val onClientCountChanged: (Int) -> Unit,
-    private val onActivity: () -> Unit
+    private val onActivity: () -> Unit,
+    private val allowShizukuAccess: Boolean = false
 ) : ShareEngine {
 
     private var server: FtpShareServer? = null
@@ -49,11 +50,18 @@ class NormalFtpEngine(
 
     override suspend fun start(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            if (allowShizukuAccess) {
+                val bound = com.lff.transport.core.shizuku.ShizukuHelper.ensureBound(context)
+                if (bound == null) {
+                    error("无法连接 Shizuku 服务，请确认 Shizuku 正在运行且已授权")
+                }
+            }
             val vfs = VirtualFileSystem(
                 context = context,
                 nodesProvider = nodesProvider,
                 settingsProvider = settingsProvider,
-                allowRootRead = false
+                allowRootRead = false,
+                allowShizukuAccess = allowShizukuAccess
             )
             val ftp = FtpShareServer(
                 bindIp = hotspot.ipAddress,

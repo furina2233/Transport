@@ -36,12 +36,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.lff.transport.core.root.RootShellHelper
+import com.lff.transport.core.shizuku.ShizukuHelper
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
 import kotlinx.coroutines.Dispatchers
@@ -73,9 +75,11 @@ enum class DirectoryPickerMode {
 fun BuiltInDirectoryPickerDialog(
     mode: DirectoryPickerMode,
     allowAllPartitions: Boolean,
+    allowShizuku: Boolean = false,
     onDismiss: () -> Unit,
     onConfirmPaths: (List<String>) -> Unit
 ) {
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val defaultStorageRoot = remember { Environment.getExternalStorageDirectory().absolutePath }
     val rootBoundary = remember(allowAllPartitions) {
@@ -91,7 +95,7 @@ fun BuiltInDirectoryPickerDialog(
 
     val canGoUp = currentPath != rootBoundary
 
-    LaunchedEffect(currentPath, allowAllPartitions, reloadTick) {
+    LaunchedEffect(currentPath, allowAllPartitions, allowShizuku, reloadTick) {
         if (reloadTick == 0) isLoading = true
         subDirs = withContext(Dispatchers.IO) {
             val direct = File(currentPath).listFiles()
@@ -102,6 +106,13 @@ fun BuiltInDirectoryPickerDialog(
                 ?.toList()
             if (direct != null) {
                 direct
+            } else if (allowShizuku) {
+                ShizukuHelper.ensureBound(context)
+                ShizukuHelper.listEntriesSync(currentPath)
+                    ?.filter { it.isDirectory }
+                    ?.map { it.name }
+                    ?.sortedBy { it.lowercase() }
+                    ?: emptyList()
             } else if (allowAllPartitions) {
                 RootShellHelper.listSubDirectories(currentPath, showHidden = true)
             } else {

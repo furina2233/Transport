@@ -85,6 +85,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.lff.transport.core.hotspot.HotspotMonitor
 import com.lff.transport.core.power.BatteryOptimizationHelper
+import com.lff.transport.core.shizuku.ShizukuHelper
 import com.lff.transport.core.vfs.ClipboardCopyItem
 import com.lff.transport.core.vfs.ClipboardFileHelper
 import com.lff.transport.core.vfs.PathResolver
@@ -236,10 +237,20 @@ fun ConfigPage(
             return@LaunchedEffect
         }
         val latest = withContext(Dispatchers.IO) {
-            dir.listFiles()
+            val direct = dir.listFiles()
                 ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
                 ?.map { ConfigListEntry.RealItem(it, mount.type) }
-                ?: emptyList()
+            if (direct != null) {
+                direct
+            } else if (settings.runMode == RunMode.SHIZUKU) {
+                ShizukuHelper.ensureBound(context)
+                ShizukuHelper.listEntriesSync(dir.absolutePath)
+                    ?.sortedWith(compareBy<com.lff.transport.core.shizuku.ShizukuEntryMeta> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                    ?.map { ConfigListEntry.RealItem(File(dir, it.name), mount.type) }
+                    ?: emptyList()
+            } else {
+                emptyList()
+            }
         }
         val changed = latest.size != realEntries.size ||
             latest.zip(realEntries).any { (a, b) ->
@@ -496,7 +507,7 @@ fun ConfigPage(
                 }
             }
             val port = when (settings.runMode) {
-                RunMode.NORMAL -> settings.ftpPort
+                RunMode.NORMAL, RunMode.SHIZUKU -> settings.ftpPort
                 RunMode.ROOT -> when (settings.rootMappingMode) {
                     RootMappingMode.SMB -> if (settings.smbForwardPort445) 445 else 4450
                     RootMappingMode.MDNS -> settings.mdnsPort
@@ -563,6 +574,7 @@ fun ConfigPage(
                                             showAddMenu = false
                                             val canUseBuiltIn = !settings.useSystemPicker &&
                                                 (BatteryOptimizationHelper.hasAllFilesAccess() ||
+                                                    settings.runMode == RunMode.SHIZUKU ||
                                                     (settings.runMode == RunMode.ROOT && settings.allowAllPartitions))
                                             if (canUseBuiltIn) {
                                                 pickerMode = DirectoryPickerMode.MAP_FOLDERS
@@ -934,6 +946,7 @@ fun ConfigPage(
         BuiltInDirectoryPickerDialog(
             mode = mode,
             allowAllPartitions = allowAll,
+            allowShizuku = settings.runMode == RunMode.SHIZUKU,
             onDismiss = { pickerMode = null },
             onConfirmPaths = { chosenPaths ->
                 val currentSelection = selectedEntries.toList()

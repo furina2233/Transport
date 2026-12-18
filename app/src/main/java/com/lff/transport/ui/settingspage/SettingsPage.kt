@@ -59,6 +59,7 @@ import com.lff.transport.BuildConfig
 import com.lff.transport.core.log.PortChecker
 import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.root.RootShellHelper
+import com.lff.transport.core.shizuku.ShizukuHelper
 import com.lff.transport.core.vfs.PathResolver
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
@@ -146,21 +147,28 @@ fun SettingsPage(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // 1. 运行模式卡片
+            // 1. 运行模式卡片（常规 | Shizuku | ROOT）
             item {
                 SettingsSection(title = "运行模式") {
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         SegmentedButton(
                             selected = selectedRunMode == RunMode.NORMAL,
                             onClick = { selectedRunMode = RunMode.NORMAL },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
                         ) {
                             Text("常规")
                         }
                         SegmentedButton(
+                            selected = selectedRunMode == RunMode.SHIZUKU,
+                            onClick = { selectedRunMode = RunMode.SHIZUKU },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
+                        ) {
+                            Text("Shizuku")
+                        }
+                        SegmentedButton(
                             selected = selectedRunMode == RunMode.ROOT,
                             onClick = { selectedRunMode = RunMode.ROOT },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
                         ) {
                             Text("ROOT")
                         }
@@ -169,10 +177,15 @@ fun SettingsPage(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Text(
-                        text = if (selectedRunMode == RunMode.NORMAL) {
-                            "通过 FTP 协议映射共享目录，无需 ROOT 权限，可在 Windows 文件资源管理器中直接输入地址访问。"
-                        } else {
-                            "需要获取 ROOT 权限，支持 SMB、mDNS（.local）或固定 IP 地址映射，并可开启全分区目录映射。"
+                        text = when (selectedRunMode) {
+                            RunMode.NORMAL ->
+                                "通过 FTP 协议映射共享目录，无需 ROOT 权限，可在 Windows 文件资源管理器中直接输入地址访问。"
+
+                            RunMode.SHIZUKU ->
+                                "借助 Shizuku（无需 ROOT）获取 ADB 级权限，可浏览并映射 Android/data 与 Android/obb 受限目录，并自动配置省电无限制白名单，通过 FTP 协议共享。"
+
+                            RunMode.ROOT ->
+                                "需要获取 ROOT 权限，支持 SMB、mDNS（.local）或固定 IP 地址映射，并可开启全分区目录映射。"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -188,26 +201,44 @@ fun SettingsPage(
                             enabled = selectedRunMode != settings.runMode,
                             onClick = {
                                 scope.launch {
-                                    if (selectedRunMode == RunMode.NORMAL) {
-                                        settingsRepository.updateRunMode(RunMode.NORMAL)
-                                        if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
-                                            val opened = BatteryOptimizationHelper.openBatteryOptimizationSettings(context)
-                                            if (!opened) {
-                                                alertTitle = "省电策略建议"
-                                                alertMessage = "未能自动打开系统省电策略设置页面，建议手动前往系统设置将本应用的电池优化改为“无限制”，以确保后台稳定传输。"
+                                    when (selectedRunMode) {
+                                        RunMode.NORMAL -> {
+                                            settingsRepository.updateRunMode(RunMode.NORMAL)
+                                            if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
+                                                val opened = BatteryOptimizationHelper.openBatteryOptimizationSettings(context)
+                                                if (!opened) {
+                                                    alertTitle = "省电策略建议"
+                                                    alertMessage = "未能自动打开系统省电策略设置页面，建议手动前往系统设置将本应用的电池优化改为“无限制”，以确保后台稳定传输。"
+                                                }
+                                            } else {
+                                                Toast.makeText(context, "已应用常规模式", Toast.LENGTH_SHORT).show()
                                             }
-                                        } else {
-                                            Toast.makeText(context, "已应用常规模式", Toast.LENGTH_SHORT).show()
                                         }
-                                    } else {
-                                        val granted = RootShellHelper.requestRootAccess()
-                                        if (granted) {
-                                            settingsRepository.updateRunMode(RunMode.ROOT)
-                                            Toast.makeText(context, "已获取 ROOT 权限并应用 ROOT 模式", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            selectedRunMode = settings.runMode
-                                            alertTitle = "获取 ROOT 权限失败"
-                                            alertMessage = "未能获取到设备的 ROOT 权限，无法切换至 ROOT 模式。"
+
+                                        RunMode.SHIZUKU -> {
+                                            ShizukuHelper.requestPermission()
+                                                .onSuccess {
+                                                    settingsRepository.updateRunMode(RunMode.SHIZUKU)
+                                                    ShizukuHelper.applySystemExemptions(context)
+                                                    Toast.makeText(context, "已授权并应用 Shizuku 模式", Toast.LENGTH_SHORT).show()
+                                                }
+                                                .onFailure { err ->
+                                                    selectedRunMode = settings.runMode
+                                                    alertTitle = "Shizuku 授权失败"
+                                                    alertMessage = err.message ?: "未能连接或获取 Shizuku 授权，请确认 Shizuku 正在运行。"
+                                                }
+                                        }
+
+                                        RunMode.ROOT -> {
+                                            val granted = RootShellHelper.requestRootAccess()
+                                            if (granted) {
+                                                settingsRepository.updateRunMode(RunMode.ROOT)
+                                                Toast.makeText(context, "已获取 ROOT 权限并应用 ROOT 模式", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                selectedRunMode = settings.runMode
+                                                alertTitle = "获取 ROOT 权限失败"
+                                                alertMessage = "未能获取到设备的 ROOT 权限，无法切换至 ROOT 模式。"
+                                            }
                                         }
                                     }
                                 }
@@ -446,10 +477,10 @@ fun SettingsPage(
                 }
             }
 
-            // 3. 自定义端口卡片（常规模式）
-            if (settings.runMode == RunMode.NORMAL) {
+            // 3. 自定义端口卡片（常规与 Shizuku 模式）
+            if (settings.runMode == RunMode.NORMAL || settings.runMode == RunMode.SHIZUKU) {
                 item {
-                    SettingsSection(title = "自定义端口（常规模式）") {
+                    SettingsSection(title = "自定义端口") {
                         OutlinedTextField(
                             value = ftpPortText,
                             onValueChange = { ftpPortText = it.filter(Char::isDigit) },
