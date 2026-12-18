@@ -227,7 +227,7 @@ fun ConfigPage(
         if (rel.isEmpty()) File(base) else File(base, rel)
     }
 
-    // 读取当前真实目录列表
+    // 读取当前真实目录列表（对比内容快照，避免无变化时引起无效重组）
     LaunchedEffect(currentRealDir, openedMountNode, realReloadTick) {
         val dir = currentRealDir
         val mount = openedMountNode
@@ -235,32 +235,47 @@ fun ConfigPage(
             realEntries = emptyList()
             return@LaunchedEffect
         }
-        realEntries = withContext(Dispatchers.IO) {
+        val latest = withContext(Dispatchers.IO) {
             dir.listFiles()
                 ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
                 ?.map { ConfigListEntry.RealItem(it, mount.type) }
                 ?: emptyList()
         }
+        val changed = latest.size != realEntries.size ||
+            latest.zip(realEntries).any { (a, b) ->
+                a.file.absolutePath != b.file.absolutePath ||
+                    a.isDirectory != b.isDirectory ||
+                    a.file.length() != b.file.length() ||
+                    a.file.lastModified() != b.file.lastModified()
+            }
+        if (changed) {
+            realEntries = latest
+        }
     }
 
-    // 仅在应用处于前台时通过 FileObserver 热更新当前真实目录列表
+    // 仅在应用处于前台且当前位于配置页时：结合 FileObserver 与 2 秒轮询监听电脑端对目录的更改（兼容 SMB 绕过 FUSE 的改动）
     LaunchedEffect(lifecycleOwner, currentRealDir) {
         val dir = currentRealDir ?: return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            if (dir.canRead()) {
+            val observer = if (dir.canRead()) {
                 val mask = FileObserver.CREATE or FileObserver.DELETE or
-                    FileObserver.MOVED_FROM or FileObserver.MOVED_TO
-                val observer = object : FileObserver(dir, mask) {
+                    FileObserver.MOVED_FROM or FileObserver.MOVED_TO or
+                    FileObserver.CLOSE_WRITE
+                object : FileObserver(dir, mask) {
                     override fun onEvent(event: Int, path: String?) {
                         realReloadTick += 1
                     }
+                }.apply { startWatching() }
+            } else {
+                null
+            }
+            try {
+                while (isActive) {
+                    delay(2000L)
+                    realReloadTick += 1
                 }
-                observer.startWatching()
-                try {
-                    awaitCancellation()
-                } finally {
-                    observer.stopWatching()
-                }
+            } finally {
+                observer?.stopWatching()
             }
         }
     }
