@@ -4,7 +4,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +41,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,50 +77,80 @@ fun HomePage(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        // 平面风格大尺寸圆形启动/停止按钮
-        Surface(
+        // 平面风格大尺寸圆形启动/停止按钮（启停过渡中在按钮外边框处展示 2 秒/圈的旋转圆弧）
+        Box(
             modifier = Modifier.size(196.dp),
-            shape = CircleShape,
-            color = if (runtimeState.isRunning) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surface
-            },
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            border = if (runtimeState.isRunning) {
-                BorderStroke(1.5.dp, Color(0xFF9AC7EA))
-            } else {
-                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            },
-            enabled = !runtimeState.isTransitioning,
-            onClick = {
-                if (runtimeState.isTransitioning) return@Surface
-                if (runtimeState.isRunning) {
-                    TransportServiceController.stopService(context)
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                shape = CircleShape,
+                color = if (runtimeState.isRunning) {
+                    MaterialTheme.colorScheme.primaryContainer
                 } else {
-                    scope.launch {
-                        val hotspot = withContext(Dispatchers.IO) {
-                            HotspotMonitor.getHotspotInfo(context)
-                        }
-                        if (!hotspot.isEnabled) {
-                            showHotspotDialog = true
-                        } else {
-                            TransportServiceController.startService(context)
+                    MaterialTheme.colorScheme.surface
+                },
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                border = if (runtimeState.isRunning) {
+                    BorderStroke(1.5.dp, Color(0xFF9AC7EA))
+                } else {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                },
+                enabled = !runtimeState.isTransitioning,
+                onClick = {
+                    if (runtimeState.isTransitioning) return@Surface
+                    if (runtimeState.isRunning) {
+                        TransportServiceController.stopService(context)
+                    } else {
+                        scope.launch {
+                            val hotspot = withContext(Dispatchers.IO) {
+                                HotspotMonitor.getHotspotInfo(context)
+                            }
+                            if (!hotspot.isEnabled) {
+                                showHotspotDialog = true
+                            } else {
+                                TransportServiceController.startService(context)
+                            }
                         }
                     }
                 }
-            }
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
             ) {
-                PaperPlaneBreathingIcon(
-                    isAnimating = runtimeState.isRunning,
-                    isTransitioning = runtimeState.isTransitioning,
-                    modifier = Modifier.size(152.dp)
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PaperPlaneBreathingIcon(
+                        isAnimating = runtimeState.isRunning && !runtimeState.isTransitioning,
+                        modifier = Modifier.size(152.dp)
+                    )
+                }
+            }
+
+            if (runtimeState.isTransitioning) {
+                val spinTransition = rememberInfiniteTransition(label = "button_border_arc_spin")
+                val spinAngle by spinTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 2000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "button_border_arc_angle"
                 )
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokePx = 2.5.dp.toPx()
+                    val inset = strokePx / 2f
+                    drawArc(
+                        color = Color(0xFF64A6DE),
+                        startAngle = spinAngle - 90f,
+                        sweepAngle = 110f,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                }
             }
         }
 
