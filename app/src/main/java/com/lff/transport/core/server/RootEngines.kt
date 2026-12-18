@@ -360,12 +360,16 @@ class SmbRootEngine(
     companion object {
         private const val TAG = "SmbEngine"
         private const val RUNTIME_DIR = "/data/local/tmp/transport_smb"
-        private const val MOUNT_ROOT = "/data/local/tmp/transport_smb/mnt"
         private const val SMB_CONF_PATH = "/data/local/tmp/transport_smb/smb.conf"
         private const val SMB_PASSWD_PATH = "/data/local/tmp/transport_smb/smbpasswd"
         private const val SMB_LOG_PATH = "/data/local/tmp/transport_smb/smbd.log"
         private const val INTERNAL_SMB_PORT = 4450
     }
+
+    // 直接复用应用私有持久化数据目录作为 SMB 共享根，保留电脑新增的文件与空文件夹
+    private val persistentShareRoot: String
+        get() = com.lff.transport.core.vfs.AppStorageHelper.getStorageRootDir(context).absolutePath
+    private val createdSymlinks = mutableListOf<String>()
 
     private var portRuleAdded = false
     private val bindIp: String = overrideBindIp?.takeIf { it.isNotBlank() } ?: hotspot.ipAddress
@@ -386,13 +390,14 @@ class SmbRootEngine(
             val settings = settingsProvider()
             val nodes = nodesProvider()
 
-            // 1. 清理残留进程并准备隔离运行目录与符号链接虚拟目录树
+            // 1. 清理残留进程并准备隔离运行目录与持久化共享根（不删除已有存储文件与空文件夹）
             stopExistingSmbd()
+            val escShareRoot = RootShellHelper.escapeSingleQuotes(persistentShareRoot)
             RootShellHelper.exec(
-                "rm -rf '$MOUNT_ROOT'",
-                "mkdir -p '$RUNTIME_DIR/lock' '$RUNTIME_DIR/state' '$RUNTIME_DIR/cache' '$RUNTIME_DIR/private' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'",
-                "chmod 755 '$RUNTIME_DIR' '$RUNTIME_DIR/ncalrpc' '$MOUNT_ROOT'"
+                "mkdir -p '$RUNTIME_DIR/lock' '$RUNTIME_DIR/state' '$RUNTIME_DIR/cache' '$RUNTIME_DIR/private' '$RUNTIME_DIR/ncalrpc' '$escShareRoot'",
+                "chmod 755 '$RUNTIME_DIR' '$RUNTIME_DIR/ncalrpc' '$escShareRoot'"
             )
+            clearMappingSymlinks()
             buildSymlinkTree(nodes)
 
             // 2. 定位内嵌静态 smbd 二进制
@@ -426,7 +431,7 @@ class SmbRootEngine(
 
     override suspend fun onConfigChanged(settings: AppSettings, nodes: List<VirtualNode>) = withContext(Dispatchers.IO) {
         if (!isSmbdAlive()) return@withContext
-        RootShellHelper.exec("rm -rf '$MOUNT_ROOT'", "mkdir -p '$MOUNT_ROOT'", "chmod 755 '$MOUNT_ROOT'")
+        clearMappingSymlinks()
         buildSymlinkTree(nodes)
         writeSmbConfig(settings)
         reloadSmbd()
@@ -443,9 +448,10 @@ class SmbRootEngine(
             )
             portRuleAdded = false
         }
-        // 仅清理符号链接树与临时运行文件，不会触及任何目标真实目录
-        RootShellHelper.exec("rm -rf '$MOUNT_ROOT' '$SMB_CONF_PATH' '$SMB_PASSWD_PATH'")
-        AppLogger.info(TAG, "SMB 服务已停止并清理临时目录")
+        // 仅清理映射符号链接与临时配置文件，保留应用数据目录中电脑新增的文件与空文件夹
+        clearMappingSymlinks()
+        RootShellHelper.exec("rm -f '$SMB_CONF_PATH' '$SMB_PASSWD_PATH'")
+        AppLogger.info(TAG, "SMB 服务已停止并保留应用存储数据")
     }
 
     private suspend fun writeSmbConfig(settings: AppSettings): Int {
@@ -502,15 +508,17 @@ class SmbRootEngine(
               log level = 1
 
             [$shareName]
-              path = $MOUNT_ROOT
+              path = $persistentShareRoot
               browseable = yes
               read only = $readOnlyFlag
               guest ok = $guestFlag
               follow symlinks = yes
               wide links = yes
               force user = root
-              create mask = 0664
-              directory mask = 0775
+              create mask = 0666
+              force create mode = 0666
+              directory mask = 0777
+              force directory mode = 0777
             $shareAuthLine
         """.trimIndent()
 
@@ -566,10 +574,17 @@ class SmbRootEngine(
         return res.out.any { it.isNotBlank() }
     }
 
+    private suspend fun clearMappingSymlinks() {
+        val escShareRoot = RootShellHelper.escapeSingleQuotes(persistentShareRoot)
+        RootShellHelper.exec("find '$escShareRoot' -type l -delete 2>/dev/null || true")
+        createdSymlinks.clear()
+    }
+
     /**
-     * 使用符号链接构建虚拟目录树，并将 /storage/emulated/0 映射为底层 /data/media/0 以绕过 FUSE
+     * 在应用持久化存储根目录下构建映射符号链接树，并将 /storage/emulated/0 映射为底层 /data/media/0 以绕过 FUSE
      */
     private suspend fun buildSymlinkTree(nodes: List<VirtualNode>) {
+        val shareRoot = persistentShareRoot
         val nodeById = nodes.associateBy { it.id }
 
         fun buildVirtualRelativePath(node: VirtualNode): String {
@@ -584,24 +599,26 @@ class SmbRootEngine(
 
         for (node in nodes.filter { it.type == VirtualNodeType.VIRTUAL_DIR }) {
             val rel = buildVirtualRelativePath(node)
-            val dirPath = "$MOUNT_ROOT/$rel"
+            val dirPath = "$shareRoot/$rel"
             val escDir = RootShellHelper.escapeSingleQuotes(dirPath)
-            RootShellHelper.exec("mkdir -p '$escDir'")
+            RootShellHelper.exec("mkdir -p '$escDir'", "chmod 777 '$escDir'")
         }
 
         for (node in nodes.filter { it.isRealMapping }) {
             val rawReal = node.realPath ?: continue
             val backingPath = toRootBackingPath(rawReal)
             val rel = buildVirtualRelativePath(node)
-            val linkPath = "$MOUNT_ROOT/$rel"
+            val linkPath = "$shareRoot/$rel"
             val parentDir = linkPath.substringBeforeLast('/')
             val escParent = RootShellHelper.escapeSingleQuotes(parentDir)
             val escSrc = RootShellHelper.escapeSingleQuotes(backingPath)
             val escLink = RootShellHelper.escapeSingleQuotes(linkPath)
             RootShellHelper.exec(
                 "mkdir -p '$escParent'",
+                "chmod 777 '$escParent'",
                 "ln -sfn '$escSrc' '$escLink'"
             )
+            createdSymlinks += linkPath
         }
     }
 

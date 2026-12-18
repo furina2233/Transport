@@ -59,6 +59,8 @@ class VirtualFileSystem(
             val relativeSegments: List<String>,
             val virtualPath: String
         ) : ResolvedTarget()
+        /** 应用私有数据目录（storage_root）中存储的文件或空文件夹 */
+        data class AppStorageTarget(val file: File, val virtualPath: String) : ResolvedTarget()
     }
 
     /**
@@ -78,12 +80,18 @@ class VirtualFileSystem(
     }
 
     /**
-     * 判断指定虚拟路径是否允许写入
+     * 判断指定虚拟路径是否允许写入（映射目录与位于应用私有数据目录中的虚拟层级均受只读开关控制）
      */
     fun isPathWritable(virtualPath: String): Boolean {
+        if (readOnly) return false
         val norm = normalizePath("/", virtualPath)
-        val target = resolveTarget(norm) as? ResolvedTarget.MappedTarget ?: return false
-        return isMountWritable(target.mountNode)
+        val target = resolveTarget(norm)
+        return when (target) {
+            is ResolvedTarget.MappedTarget -> isMountWritable(target.mountNode)
+            is ResolvedTarget.VirtualDir -> true
+            is ResolvedTarget.AppStorageTarget -> true
+            null -> false
+        }
     }
 
     private fun isMountWritable(node: VirtualNode): Boolean = !readOnly && node.isRealMapping
@@ -96,10 +104,22 @@ class VirtualFileSystem(
                 isDirectory = true,
                 size = 0L,
                 lastModified = System.currentTimeMillis(),
-                isWritable = false
+                isWritable = !readOnly
             )
 
             is ResolvedTarget.MappedTarget -> resolveMappedEntry(target)
+            is ResolvedTarget.AppStorageTarget -> {
+                if (!target.file.exists()) return null
+                VfsEntry(
+                    name = target.file.name,
+                    virtualPath = norm,
+                    isDirectory = target.file.isDirectory,
+                    size = if (target.file.isFile) target.file.length() else 0L,
+                    lastModified = target.file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    isWritable = !readOnly
+                )
+            }
+
             null -> null
         }
     }
@@ -109,7 +129,7 @@ class VirtualFileSystem(
         return when (val target = resolveTarget(norm)) {
             is ResolvedTarget.VirtualDir -> {
                 val parentId = target.node?.id
-                currentNodes.filter { it.parentId == parentId }
+                val virtualChildren = currentNodes.filter { it.parentId == parentId }
                     .sortedWith(compareBy<VirtualNode> { it.type != VirtualNodeType.VIRTUAL_DIR }.thenBy { it.name.lowercase() })
                     .map { child ->
                         val childPath = if (norm == "/") "/${child.name}" else "$norm/${child.name}"
@@ -119,32 +139,71 @@ class VirtualFileSystem(
                             isDirectory = true,
                             size = 0L,
                             lastModified = System.currentTimeMillis(),
-                            isWritable = isMountWritable(child)
+                            isWritable = !readOnly
                         )
                     }
+                val existingNames = virtualChildren.map { it.name.lowercase() }.toSet()
+                val storageDir = AppStorageHelper.resolveStorageFile(context, norm)
+                val storedChildren = storageDir.listFiles()
+                    ?.asSequence()
+                    ?.filter { !AppStorageHelper.isSymlink(it) && it.name.lowercase() !in existingNames }
+                    ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                    ?.map { f ->
+                        val childPath = if (norm == "/") "/${f.name}" else "$norm/${f.name}"
+                        VfsEntry(
+                            name = f.name,
+                            virtualPath = childPath,
+                            isDirectory = f.isDirectory,
+                            size = if (f.isFile) f.length() else 0L,
+                            lastModified = f.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            isWritable = !readOnly
+                        )
+                    }
+                    ?.toList()
+                    ?: emptyList()
+                virtualChildren + storedChildren
             }
 
             is ResolvedTarget.MappedTarget -> listMappedEntries(target)
+            is ResolvedTarget.AppStorageTarget -> {
+                if (!target.file.exists() || !target.file.isDirectory) return null
+                target.file.listFiles()
+                    ?.asSequence()
+                    ?.filter { !AppStorageHelper.isSymlink(it) }
+                    ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                    ?.map { f ->
+                        val childPath = "${norm.trimEnd('/')}/${f.name}"
+                        VfsEntry(
+                            name = f.name,
+                            virtualPath = childPath,
+                            isDirectory = f.isDirectory,
+                            size = if (f.isFile) f.length() else 0L,
+                            lastModified = f.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            isWritable = !readOnly
+                        )
+                    }
+                    ?.toList()
+                    ?: emptyList()
+            }
+
             null -> null
         }
     }
 
     fun openInputStream(virtualPath: String, offset: Long = 0L): InputStream? {
         val norm = normalizePath("/", virtualPath)
-        val target = resolveTarget(norm) as? ResolvedTarget.MappedTarget ?: return null
+        val resolved = resolveTarget(norm)
+        if (resolved is ResolvedTarget.AppStorageTarget) {
+            val f = resolved.file
+            if (f.exists() && f.isFile && f.canRead()) {
+                return openLocalFileInputStream(f, offset)
+            }
+            return null
+        }
+        val target = resolved as? ResolvedTarget.MappedTarget ?: return null
         val realFile = resolveRealFile(target)
         if (realFile != null && realFile.exists() && realFile.isFile && realFile.canRead()) {
-            return if (offset > 0L) {
-                val raf = RandomAccessFile(realFile, "r")
-                raf.seek(offset)
-                object : InputStream() {
-                    override fun read(): Int = raf.read()
-                    override fun read(b: ByteArray, off: Int, len: Int): Int = raf.read(b, off, len)
-                    override fun close() = raf.close()
-                }
-            } else {
-                FileInputStream(realFile)
-            }
+            return openLocalFileInputStream(realFile, offset)
         }
 
         val docFile = resolveDocumentFile(target)
@@ -182,8 +241,16 @@ class VirtualFileSystem(
     }
 
     fun openOutputStream(virtualPath: String, append: Boolean = false): OutputStream? {
+        if (readOnly) return null
         val norm = normalizePath("/", virtualPath)
-        val target = resolveTarget(norm) as? ResolvedTarget.MappedTarget ?: return null
+        val resolved = resolveTarget(norm)
+        if (resolved is ResolvedTarget.AppStorageTarget || resolved == null) {
+            if (norm == "/") return null
+            val storageFile = AppStorageHelper.resolveStorageFile(context, norm)
+            storageFile.parentFile?.mkdirs()
+            return FileOutputStream(storageFile, append)
+        }
+        val target = resolved as? ResolvedTarget.MappedTarget ?: return null
         if (!isMountWritable(target.mountNode)) return null
         if (target.relativeSegments.isEmpty()) return null
 
@@ -215,8 +282,15 @@ class VirtualFileSystem(
     }
 
     fun makeDirectory(virtualPath: String): Boolean {
+        if (readOnly) return false
         val norm = normalizePath("/", virtualPath)
-        val target = resolveTarget(norm) as? ResolvedTarget.MappedTarget ?: return false
+        val resolved = resolveTarget(norm)
+        if (resolved is ResolvedTarget.AppStorageTarget || resolved == null) {
+            if (norm == "/") return false
+            val storageDir = AppStorageHelper.resolveStorageFile(context, norm)
+            return storageDir.exists() || storageDir.mkdirs()
+        }
+        val target = resolved as? ResolvedTarget.MappedTarget ?: return false
         if (!isMountWritable(target.mountNode)) return false
         if (target.relativeSegments.isEmpty()) return false
 
@@ -239,8 +313,13 @@ class VirtualFileSystem(
     }
 
     fun delete(virtualPath: String): Boolean {
+        if (readOnly) return false
         val norm = normalizePath("/", virtualPath)
-        val target = resolveTarget(norm) as? ResolvedTarget.MappedTarget ?: return false
+        val resolved = resolveTarget(norm)
+        if (resolved is ResolvedTarget.AppStorageTarget) {
+            return resolved.file.exists() && resolved.file.deleteRecursively()
+        }
+        val target = resolved as? ResolvedTarget.MappedTarget ?: return false
         if (!isMountWritable(target.mountNode)) return false
         if (target.relativeSegments.isEmpty()) return false
 
@@ -257,8 +336,20 @@ class VirtualFileSystem(
     }
 
     fun rename(fromVirtualPath: String, toVirtualPath: String): Boolean {
-        val fromTarget = resolveTarget(normalizePath("/", fromVirtualPath)) as? ResolvedTarget.MappedTarget ?: return false
-        val toTarget = resolveTarget(normalizePath("/", toVirtualPath)) as? ResolvedTarget.MappedTarget ?: return false
+        if (readOnly) return false
+        val fromNorm = normalizePath("/", fromVirtualPath)
+        val toNorm = normalizePath("/", toVirtualPath)
+        val fromResolved = resolveTarget(fromNorm)
+        val toResolved = resolveTarget(toNorm)
+        if (fromResolved is ResolvedTarget.AppStorageTarget &&
+            (toResolved is ResolvedTarget.AppStorageTarget || toResolved == null)
+        ) {
+            val dst = AppStorageHelper.resolveStorageFile(context, toNorm)
+            dst.parentFile?.mkdirs()
+            return fromResolved.file.renameTo(dst)
+        }
+        val fromTarget = fromResolved as? ResolvedTarget.MappedTarget ?: return false
+        val toTarget = toResolved as? ResolvedTarget.MappedTarget ?: return false
         if (!isMountWritable(fromTarget.mountNode) || !isMountWritable(toTarget.mountNode)) return false
         if (fromTarget.relativeSegments.isEmpty() || toTarget.relativeSegments.isEmpty()) return false
 
@@ -290,7 +381,12 @@ class VirtualFileSystem(
         val byId = snapshot.associateBy { it.id }
         for (i in segments.indices) {
             val seg = segments[i]
-            val child = snapshot.firstOrNull { it.parentId == currentParentId && it.name == seg } ?: return null
+            val child = snapshot.firstOrNull { it.parentId == currentParentId && it.name == seg }
+            if (child == null) {
+                // 未命中虚拟节点时，检查应用私有持久化存储目录（storage_root）
+                val storageFile = AppStorageHelper.resolveStorageFile(context, normPath)
+                return ResolvedTarget.AppStorageTarget(storageFile, normPath)
+            }
             consumed += seg
             if (child.isRealMapping) {
                 val mountPath = "/" + consumed.joinToString("/")
@@ -306,6 +402,20 @@ class VirtualFileSystem(
         }
         val dirNode = currentParentId?.let { byId[it] }
         return ResolvedTarget.VirtualDir(dirNode, normPath)
+    }
+
+    private fun openLocalFileInputStream(file: File, offset: Long): InputStream {
+        return if (offset > 0L) {
+            val raf = RandomAccessFile(file, "r")
+            raf.seek(offset)
+            object : InputStream() {
+                override fun read(): Int = raf.read()
+                override fun read(b: ByteArray, off: Int, len: Int): Int = raf.read(b, off, len)
+                override fun close() = raf.close()
+            }
+        } else {
+            FileInputStream(file)
+        }
     }
 
     private fun resolveMappedEntry(target: ResolvedTarget.MappedTarget): VfsEntry? {

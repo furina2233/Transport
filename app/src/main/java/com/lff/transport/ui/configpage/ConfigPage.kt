@@ -3,7 +3,6 @@ package com.lff.transport.ui.configpage
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.os.FileObserver
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -86,6 +86,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.lff.transport.core.hotspot.HotspotMonitor
 import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.shizuku.ShizukuHelper
+import com.lff.transport.core.vfs.AppStorageHelper
 import com.lff.transport.core.vfs.ClipboardCopyItem
 import com.lff.transport.core.vfs.ClipboardFileHelper
 import com.lff.transport.core.vfs.PathResolver
@@ -131,6 +132,16 @@ private sealed class ConfigListEntry {
         override val isDirectory: Boolean = file.isDirectory
         override val effectiveType: VirtualNodeType = ownerType
     }
+
+    /** 存储在应用私有数据目录（storage_root）中的文件或空文件夹，允许浏览、重命名、复制、移动与删除 */
+    data class AppStorageItem(
+        val file: File
+    ) : ConfigListEntry() {
+        override val key: String = "s:${file.absolutePath}"
+        override val name: String = file.name
+        override val isDirectory: Boolean = file.isDirectory
+        override val effectiveType: VirtualNodeType = VirtualNodeType.QUICK_ACCESS_DIR
+    }
 }
 
 /**
@@ -153,9 +164,12 @@ fun ConfigPage(
     // 虚拟层与真实层导航状态
     var currentVirtualDirId by remember { mutableStateOf<String?>(null) }
     var openedMountNode by remember { mutableStateOf<VirtualNode?>(null) }
+    var openedAppStorageDir by remember { mutableStateOf<File?>(null) }
     var realSubPath by remember { mutableStateOf("") }
-    var realEntries by remember { mutableStateOf<List<ConfigListEntry.RealItem>>(emptyList()) }
-    var realReloadTick by remember { mutableStateOf(0) }
+    var realEntries by remember { mutableStateOf<List<ConfigListEntry>>(emptyList()) }
+    var virtualStoredEntries by remember { mutableStateOf<List<ConfigListEntry.AppStorageItem>>(emptyList()) }
+    var refreshTick by remember { mutableStateOf(0) }
+    var isRefreshing by remember { mutableStateOf(false) }
 
     // 多选状态
     var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -189,16 +203,11 @@ fun ConfigPage(
         }
     }
 
-    // 仅在前台定时刷新热点 IP
+    // 刷新热点 IP（随手动下拉或进入页面刷新，不做后台自动轮询）
     var foregroundHotspotIp by remember { mutableStateOf("") }
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (isActive) {
-                foregroundHotspotIp = withContext(Dispatchers.IO) {
-                    HotspotMonitor.getHotspotInfo(context).ipAddress
-                }
-                delay(2000L)
-            }
+    LaunchedEffect(refreshTick) {
+        foregroundHotspotIp = withContext(Dispatchers.IO) {
+            HotspotMonitor.getHotspotInfo(context).ipAddress
         }
     }
 
@@ -221,103 +230,121 @@ fun ConfigPage(
         }
     }
 
-    // 计算当前打开的真实目录路径
-    val currentRealDir: File? = remember(openedMountNode, realSubPath) {
+    // 当前虚拟目录路径字符串（用于定位应用私有存储目录中的对应子目录）
+    val currentVirtualOnlyPath = remember(currentVirtualDirId, nodeById) {
+        val parts = mutableListOf<String>()
+        var cur = currentVirtualDirId?.let { nodeById[it] }
+        while (cur != null) {
+            parts += cur.name
+            cur = cur.parentId?.let { nodeById[it] }
+        }
+        if (parts.isEmpty()) "/" else "/" + parts.asReversed().joinToString("/")
+    }
+
+    // 计算当前打开的真实目录路径（支持挂载目录与应用私有存储子目录）
+    val currentRealDir: File? = remember(openedMountNode, openedAppStorageDir, realSubPath) {
+        val appDir = openedAppStorageDir
+        if (appDir != null) {
+            val rel = realSubPath.trim('/')
+            return@remember if (rel.isEmpty()) appDir else File(appDir, rel)
+        }
         val base = openedMountNode?.realPath?.takeIf { !it.startsWith("content://") } ?: return@remember null
         val rel = realSubPath.trim('/')
         if (rel.isEmpty()) File(base) else File(base, rel)
     }
 
-    // 读取当前真实目录列表（对比内容快照，避免无变化时引起无效重组）
-    LaunchedEffect(currentRealDir, openedMountNode, realReloadTick) {
+    // 读取当前目录（虚拟层读取应用私有存储新增的文件与空文件夹；真实层读取对应目录内容）
+    LaunchedEffect(currentRealDir, openedMountNode, openedAppStorageDir, currentVirtualOnlyPath, nodes, refreshTick) {
         val dir = currentRealDir
         val mount = openedMountNode
-        if (dir == null || mount == null) {
-            realEntries = emptyList()
-            return@LaunchedEffect
-        }
-        val latest = withContext(Dispatchers.IO) {
-            val direct = dir.listFiles()
-                ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
-                ?.map { ConfigListEntry.RealItem(it, mount.type) }
-            if (direct != null) {
-                direct
-            } else if (settings.runMode == RunMode.SHIZUKU) {
-                ShizukuHelper.ensureBound(context)
-                ShizukuHelper.listEntriesSync(dir.absolutePath)
-                    ?.sortedWith(compareBy<com.lff.transport.core.shizuku.ShizukuEntryMeta> { !it.isDirectory }.thenBy { it.name.lowercase() })
-                    ?.map { ConfigListEntry.RealItem(File(dir, it.name), mount.type) }
-                    ?: emptyList()
-            } else {
-                emptyList()
-            }
-        }
-        val changed = latest.size != realEntries.size ||
-            latest.zip(realEntries).any { (a, b) ->
-                a.file.absolutePath != b.file.absolutePath ||
-                    a.isDirectory != b.isDirectory ||
-                    a.file.length() != b.file.length() ||
-                    a.file.lastModified() != b.file.lastModified()
-            }
-        if (changed) {
-            realEntries = latest
-        }
-    }
-
-    // 仅在应用处于前台且当前位于配置页时：结合 FileObserver 与 2 秒轮询监听电脑端对目录的更改（兼容 SMB 绕过 FUSE 的改动）
-    LaunchedEffect(lifecycleOwner, currentRealDir) {
-        val dir = currentRealDir ?: return@LaunchedEffect
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val observer = if (dir.canRead()) {
-                val mask = FileObserver.CREATE or FileObserver.DELETE or
-                    FileObserver.MOVED_FROM or FileObserver.MOVED_TO or
-                    FileObserver.CLOSE_WRITE
-                object : FileObserver(dir, mask) {
-                    override fun onEvent(event: Int, path: String?) {
-                        realReloadTick += 1
+        val appDir = openedAppStorageDir
+        if (dir != null && (mount != null || appDir != null)) {
+            val latest: List<ConfigListEntry> = withContext(Dispatchers.IO) {
+                val direct = dir.listFiles()
+                    ?.asSequence()
+                    ?.filter { !AppStorageHelper.isSymlink(it) }
+                    ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                    ?.map { f ->
+                        if (appDir != null) {
+                            ConfigListEntry.AppStorageItem(f)
+                        } else {
+                            ConfigListEntry.RealItem(f, mount!!.type)
+                        }
                     }
-                }.apply { startWatching() }
-            } else {
-                null
-            }
-            try {
-                while (isActive) {
-                    delay(2000L)
-                    realReloadTick += 1
+                    ?.toList()
+                if (direct != null) {
+                    direct
+                } else if (mount != null && settings.runMode == RunMode.SHIZUKU) {
+                    ShizukuHelper.ensureBound(context)
+                    ShizukuHelper.listEntriesSync(dir.absolutePath)
+                        ?.sortedWith(compareBy<com.lff.transport.core.shizuku.ShizukuEntryMeta> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                        ?.map { ConfigListEntry.RealItem(File(dir, it.name), mount.type) }
+                        ?: emptyList()
+                } else {
+                    emptyList()
                 }
-            } finally {
-                observer?.stopWatching()
+            }
+            realEntries = latest
+            virtualStoredEntries = emptyList()
+        } else {
+            realEntries = emptyList()
+            val virtualChildNames = nodes.filter { it.parentId == currentVirtualDirId }
+                .map { it.name.lowercase() }
+                .toSet()
+            virtualStoredEntries = withContext(Dispatchers.IO) {
+                val storageDir = AppStorageHelper.resolveStorageFile(context, currentVirtualOnlyPath)
+                storageDir.listFiles()
+                    ?.asSequence()
+                    ?.filter { !AppStorageHelper.isSymlink(it) && it.name.lowercase() !in virtualChildNames }
+                    ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                    ?.map { ConfigListEntry.AppStorageItem(it) }
+                    ?.toList()
+                    ?: emptyList()
             }
         }
+        isRefreshing = false
     }
 
-    // 当前列表条目
-    val displayedEntries: List<ConfigListEntry> = remember(nodes, currentVirtualDirId, openedMountNode, realEntries) {
-        if (openedMountNode != null) {
+    // 当前列表条目（虚拟层合并展示虚拟节点 + 应用私有数据目录中电脑新增的文件与空文件夹）
+    val displayedEntries: List<ConfigListEntry> = remember(
+        nodes,
+        currentVirtualDirId,
+        openedMountNode,
+        openedAppStorageDir,
+        realEntries,
+        virtualStoredEntries
+    ) {
+        if (openedMountNode != null || openedAppStorageDir != null) {
             realEntries
         } else {
-            nodes.filter { it.parentId == currentVirtualDirId }
+            val virtualItems = nodes.filter { it.parentId == currentVirtualDirId }
                 .sortedWith(
                     compareBy<VirtualNode> { it.type != VirtualNodeType.VIRTUAL_DIR }
                         .thenBy { it.name.lowercase() }
                 )
                 .map { ConfigListEntry.VirtualItem(it) }
+            virtualItems + virtualStoredEntries
         }
     }
 
     // 切换目录时清空多选
-    LaunchedEffect(currentVirtualDirId, openedMountNode, realSubPath) {
+    LaunchedEffect(currentVirtualDirId, openedMountNode, openedAppStorageDir, realSubPath) {
         selectedKeys = emptySet()
     }
 
     // 返回上一层目录辅助函数
-    val canNavigateUp = openedMountNode != null || currentVirtualDirId != null
+    val canNavigateUp = openedMountNode != null || openedAppStorageDir != null || currentVirtualDirId != null
     val navigateUp: () -> Unit = {
         when {
-            openedMountNode != null && realSubPath.isNotEmpty() -> {
+            (openedMountNode != null || openedAppStorageDir != null) && realSubPath.isNotEmpty() -> {
                 val trimmed = realSubPath.trimEnd('/')
                 val idx = trimmed.lastIndexOf('/')
                 realSubPath = if (idx <= 0) "" else trimmed.substring(0, idx)
+            }
+
+            openedAppStorageDir != null -> {
+                openedAppStorageDir = null
+                realSubPath = ""
             }
 
             openedMountNode != null -> {
@@ -388,7 +415,7 @@ fun ConfigPage(
                 treeRepository = treeRepository
             ).onSuccess { count ->
                 selectedKeys = emptySet()
-                realReloadTick += 1
+                refreshTick += 1
                 Toast.makeText(context, "已粘贴 $count 项", Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
                 Toast.makeText(context, err.message ?: "粘贴失败", Toast.LENGTH_SHORT).show()
@@ -422,6 +449,7 @@ fun ConfigPage(
                         val copyItems = selectedEntries.mapNotNull { entry ->
                             when (entry) {
                                 is ConfigListEntry.RealItem -> ClipboardCopyItem.RealFileOrDirItem(entry.file)
+                                is ConfigListEntry.AppStorageItem -> ClipboardCopyItem.RealFileOrDirItem(entry.file)
                                 is ConfigListEntry.VirtualItem -> {
                                     if (entry.node.type == VirtualNodeType.VIRTUAL_DIR) {
                                         ClipboardCopyItem.VirtualDirItem(entry.node.id, entry.node.name)
@@ -477,7 +505,7 @@ fun ConfigPage(
     }
 
     // 构造当前完整路径字符串
-    val currentFullVirtualPath = remember(currentVirtualDirId, openedMountNode, realSubPath, nodeById) {
+    val currentFullVirtualPath = remember(currentVirtualDirId, openedMountNode, openedAppStorageDir, realSubPath, nodeById) {
         val parts = mutableListOf<String>()
         var cur = currentVirtualDirId?.let { nodeById[it] }
         while (cur != null) {
@@ -486,6 +514,7 @@ fun ConfigPage(
         }
         parts.reverse()
         openedMountNode?.let { parts += it.name }
+        openedAppStorageDir?.let { parts += it.name }
         if (realSubPath.isNotBlank()) {
             parts += realSubPath.trim('/').split('/').filter { it.isNotBlank() }
         }
@@ -696,73 +725,101 @@ fun ConfigPage(
             }
         }
 
-        // 文件与文件夹列表
-        if (displayedEntries.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (openedMountNode == null) {
-                        "当前目录为空，点击右上角“+”添加文件夹或映射文件夹"
-                    } else {
-                        "该文件夹为空"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(displayedEntries, key = { it.key }) { entry ->
-                    val isSelected = entry.key in selectedKeys
-                    ConfigEntryRow(
-                        entry = entry,
-                        isSelectionMode = isSelectionMode,
-                        isSelected = isSelected,
-                        onClick = {
-                            if (isSelectionMode) {
-                                selectedKeys = if (isSelected) {
-                                    selectedKeys - entry.key
-                                } else {
-                                    selectedKeys + entry.key
-                                }
+        // 文件与文件夹列表（支持用户下拉刷新最新目录树）
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                isRefreshing = true
+                hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
+                refreshTick += 1
+            },
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (displayedEntries.isEmpty()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    item {
+                        Text(
+                            text = if (openedMountNode == null && openedAppStorageDir == null) {
+                                "当前目录为空，下拉可刷新或点击右上角“+”添加文件夹"
                             } else {
-                                when (entry) {
-                                    is ConfigListEntry.VirtualItem -> {
-                                        if (entry.node.type == VirtualNodeType.VIRTUAL_DIR) {
-                                            currentVirtualDirId = entry.node.id
-                                        } else {
-                                            // 映射文件夹与快速访问文件夹均可点击进入浏览真实内容
-                                            openedMountNode = entry.node
-                                            realSubPath = ""
-                                            realReloadTick += 1
-                                        }
+                                "该文件夹为空，下拉可刷新"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(displayedEntries, key = { it.key }) { entry ->
+                        val isSelected = entry.key in selectedKeys
+                        ConfigEntryRow(
+                            entry = entry,
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isSelectionMode) {
+                                    selectedKeys = if (isSelected) {
+                                        selectedKeys - entry.key
+                                    } else {
+                                        selectedKeys + entry.key
                                     }
-
-                                    is ConfigListEntry.RealItem -> {
-                                        if (entry.isDirectory) {
-                                            realSubPath = if (realSubPath.isBlank()) {
-                                                "/${entry.name}"
+                                } else {
+                                    when (entry) {
+                                        is ConfigListEntry.VirtualItem -> {
+                                            if (entry.node.type == VirtualNodeType.VIRTUAL_DIR) {
+                                                currentVirtualDirId = entry.node.id
                                             } else {
-                                                "${realSubPath.trimEnd('/')}/${entry.name}"
+                                                openedMountNode = entry.node
+                                                openedAppStorageDir = null
+                                                realSubPath = ""
+                                                refreshTick += 1
                                             }
-                                            realReloadTick += 1
+                                        }
+
+                                        is ConfigListEntry.RealItem -> {
+                                            if (entry.isDirectory) {
+                                                realSubPath = if (realSubPath.isBlank()) {
+                                                    "/${entry.name}"
+                                                } else {
+                                                    "${realSubPath.trimEnd('/')}/${entry.name}"
+                                                }
+                                                refreshTick += 1
+                                            }
+                                        }
+
+                                        is ConfigListEntry.AppStorageItem -> {
+                                            if (entry.isDirectory) {
+                                                if (openedAppStorageDir == null) {
+                                                    openedAppStorageDir = entry.file
+                                                    realSubPath = ""
+                                                } else {
+                                                    realSubPath = if (realSubPath.isBlank()) {
+                                                        "/${entry.name}"
+                                                    } else {
+                                                        "${realSubPath.trimEnd('/')}/${entry.name}"
+                                                    }
+                                                }
+                                                refreshTick += 1
+                                            }
                                         }
                                     }
                                 }
+                            },
+                            onLongClick = {
+                                selectedKeys = selectedKeys + entry.key
                             }
-                        },
-                        onLongClick = {
-                            selectedKeys = selectedKeys + entry.key
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -792,13 +849,13 @@ fun ConfigPage(
                         }
                         scope.launch {
                             val dir = currentRealDir
-                            if (openedMountNode != null && dir != null) {
+                            if ((openedMountNode != null || openedAppStorageDir != null) && dir != null) {
                                 val ok = withContext(Dispatchers.IO) {
                                     runCatching { File(dir, name).mkdirs() }.getOrDefault(false)
                                 }
                                 if (ok) {
                                     showNewFolderDialog = false
-                                    realReloadTick += 1
+                                    refreshTick += 1
                                 } else {
                                     Toast.makeText(context, "创建文件夹失败", Toast.LENGTH_SHORT).show()
                                 }
@@ -866,7 +923,21 @@ fun ConfigPage(
                                     if (ok) {
                                         renameEntry = null
                                         selectedKeys = emptySet()
-                                        realReloadTick += 1
+                                        refreshTick += 1
+                                    } else {
+                                        Toast.makeText(context, "重命名失败或目标已存在", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+
+                                is ConfigListEntry.AppStorageItem -> {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        val dst = File(target.file.parentFile, newName)
+                                        !dst.exists() && target.file.renameTo(dst)
+                                    }
+                                    if (ok) {
+                                        renameEntry = null
+                                        selectedKeys = emptySet()
+                                        refreshTick += 1
                                     } else {
                                         Toast.makeText(context, "重命名失败或目标已存在", Toast.LENGTH_SHORT).show()
                                     }
@@ -918,13 +989,19 @@ fun ConfigPage(
                                                 deletedCount++
                                             }
                                         }
+
+                                        is ConfigListEntry.AppStorageItem -> {
+                                            if (item.file.deleteRecursively()) {
+                                                deletedCount++
+                                            }
+                                        }
                                     }
                                 }
                             }
                             if (virtualIdsToRemove.isNotEmpty()) {
                                 treeRepository.deleteNodes(virtualIdsToRemove)
                             }
-                            realReloadTick += 1
+                            refreshTick += 1
                             Toast.makeText(context, "已删除 $deletedCount 项", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -979,6 +1056,7 @@ fun ConfigPage(
                                 for (entry in currentSelection) {
                                     val srcFile = when (entry) {
                                         is ConfigListEntry.RealItem -> entry.file
+                                        is ConfigListEntry.AppStorageItem -> entry.file
                                         is ConfigListEntry.VirtualItem -> entry.node.realPath?.let { File(it) }
                                     } ?: continue
                                     if (!srcFile.exists()) continue
@@ -998,7 +1076,7 @@ fun ConfigPage(
                                 }
                                 success
                             }
-                            realReloadTick += 1
+                            refreshTick += 1
                             val verb = if (isMove) "移动" else "复制"
                             Toast.makeText(context, "已$verb $resultCount 项到 $destDirPath", Toast.LENGTH_SHORT).show()
                         }
@@ -1100,6 +1178,16 @@ private fun ConfigEntryRow(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 }
+
+                is ConfigListEntry.AppStorageItem -> {
+                    if (entry.isDirectory) {
+                        icon = Icons.Rounded.Folder
+                        tint = MaterialTheme.colorScheme.primary
+                    } else {
+                        icon = Icons.AutoMirrored.Outlined.InsertDriveFile
+                        tint = MaterialTheme.colorScheme.primary
+                    }
+                }
             }
 
             Icon(
@@ -1124,6 +1212,14 @@ private fun ConfigEntryRow(
 
                     is ConfigListEntry.RealItem -> {
                         if (!entry.isDirectory) formatFileSize(entry.file.length()) else null
+                    }
+
+                    is ConfigListEntry.AppStorageItem -> {
+                        if (!entry.isDirectory) {
+                            "应用存储 · ${formatFileSize(entry.file.length())}"
+                        } else {
+                            "应用存储文件夹"
+                        }
                     }
                 }
                 if (!subtitle.isNullOrBlank()) {
