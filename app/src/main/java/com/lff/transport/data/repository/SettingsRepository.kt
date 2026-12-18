@@ -40,6 +40,7 @@ class SettingsRepository(private val context: Context) {
         val SHOW_NOTIFICATION_ACTIONS = booleanPreferencesKey("show_notification_actions")
         val LOG_SAVE_TREE_URI = stringPreferencesKey("log_save_tree_uri")
         val LOG_SAVE_DISPLAY_PATH = stringPreferencesKey("log_save_display_path")
+        val USE_SYSTEM_PICKER = booleanPreferencesKey("use_system_picker")
         val ALLOW_ALL_PARTITIONS = booleanPreferencesKey("allow_all_partitions")
         val SMB_SHARE_NAME = stringPreferencesKey("smb_share_name")
         val SMB_FORWARD_PORT_445 = booleanPreferencesKey("smb_forward_port_445")
@@ -75,6 +76,7 @@ class SettingsRepository(private val context: Context) {
             showNotificationActions = prefs[Keys.SHOW_NOTIFICATION_ACTIONS] ?: true,
             logSaveTreeUri = prefs[Keys.LOG_SAVE_TREE_URI] ?: "",
             logSaveDisplayPath = prefs[Keys.LOG_SAVE_DISPLAY_PATH] ?: "",
+            useSystemPicker = prefs[Keys.USE_SYSTEM_PICKER] ?: false,
             allowAllPartitions = if (runMode == RunMode.ROOT) (prefs[Keys.ALLOW_ALL_PARTITIONS] ?: false) else false,
             smbShareName = prefs[Keys.SMB_SHARE_NAME] ?: "Transport",
             smbForwardPort445 = prefs[Keys.SMB_FORWARD_PORT_445] ?: true,
@@ -171,6 +173,10 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.LOG_SAVE_TREE_URI] = treeUri
             prefs[Keys.LOG_SAVE_DISPLAY_PATH] = displayPath
         }
+    }
+
+    suspend fun updateUseSystemPicker(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.USE_SYSTEM_PICKER] = enabled }
     }
 
     suspend fun updateAllowAllPartitions(enabled: Boolean) {

@@ -82,6 +82,8 @@ data class AppSettings(
     // 运行日志保存路径
     val logSaveTreeUri: String = "",
     val logSaveDisplayPath: String = "",
+    // 是否使用系统文件夹选择器（关闭时使用应用内置多选目录选择器）
+    val useSystemPicker: Boolean = false,
     // 允许所有分区（仅 ROOT 模式可用）
     val allowAllPartitions: Boolean = false,
     // ROOT - SMB 设置

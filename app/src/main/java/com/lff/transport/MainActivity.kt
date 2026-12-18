@@ -11,7 +11,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Home
@@ -185,6 +188,14 @@ private fun TransportAppRoot(
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = navBackStackEntry?.destination?.route
         val showBottomBar = currentRoute != ROUTE_LOG && currentRoute != ROUTE_LICENSE
+        var configSelectionBottomBar by remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
+
+        // 离开配置页时清空覆盖在底部 Tab 栏上的多选操作栏
+        LaunchedEffect(currentRoute) {
+            if (currentRoute != MainTab.CONFIG.route) {
+                configSelectionBottomBar = null
+            }
+        }
 
         // 分享文件处理完成后自动切到配置页展示快速访问文件夹
         LaunchedEffect(navigateToConfigSignal) {
@@ -199,74 +210,84 @@ private fun TransportAppRoot(
             }
         }
 
-        Scaffold(
-            containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background,
-            bottomBar = {
-                if (showBottomBar) {
-                    NavigationBar(
-                        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainer
-                    ) {
-                        MainTab.entries.forEach { tab ->
-                            val selected = currentRoute == tab.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    navController.navigate(tab.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background,
+                bottomBar = {
+                    if (showBottomBar) {
+                        NavigationBar(
+                            containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainer
+                        ) {
+                            MainTab.entries.forEach { tab ->
+                                val selected = currentRoute == tab.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        navController.navigate(tab.route) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
                                         }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label) }
-                            )
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label) }
+                                )
+                            }
                         }
                     }
                 }
+            ) { innerPadding ->
+                NavHost(
+                    navController = navController,
+                    startDestination = MainTab.HOME.route,
+                    modifier = if (showBottomBar) Modifier.padding(innerPadding) else Modifier
+                ) {
+                    composable(MainTab.HOME.route) {
+                        HomePage(runtimeState = runtimeState)
+                    }
+                    composable(MainTab.CONFIG.route) {
+                        ConfigPage(
+                            settings = settings,
+                            runtimeState = runtimeState,
+                            nodes = nodes,
+                            treeRepository = treeRepo,
+                            onSelectionBottomBarChanged = { bar -> configSelectionBottomBar = bar }
+                        )
+                    }
+                    composable(MainTab.SETTINGS.route) {
+                        SettingsPage(
+                            settings = settings,
+                            runtimeState = runtimeState,
+                            settingsRepository = settingsRepo,
+                            onOpenLogPage = { navController.navigate(ROUTE_LOG) },
+                            onOpenLicensePage = { navController.navigate(ROUTE_LICENSE) }
+                        )
+                    }
+                    composable(ROUTE_LOG) {
+                        LogPage(
+                            logSaveTreeUri = settings.logSaveTreeUri,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(ROUTE_LICENSE) {
+                        LicensePage(
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+                }
             }
-        ) { innerPadding ->
-            NavHost(
-                navController = navController,
-                startDestination = MainTab.HOME.route,
-                modifier = if (showBottomBar) Modifier.padding(innerPadding) else Modifier
-            ) {
-                composable(MainTab.HOME.route) {
-                    HomePage(runtimeState = runtimeState)
-                }
-                composable(MainTab.CONFIG.route) {
-                    ConfigPage(
-                        settings = settings,
-                        runtimeState = runtimeState,
-                        nodes = nodes,
-                        treeRepository = treeRepo
-                    )
-                }
-                composable(MainTab.SETTINGS.route) {
-                    SettingsPage(
-                        settings = settings,
-                        runtimeState = runtimeState,
-                        settingsRepository = settingsRepo,
-                        onOpenLogPage = { navController.navigate(ROUTE_LOG) },
-                        onOpenLicensePage = { navController.navigate(ROUTE_LICENSE) }
-                    )
-                }
-                composable(ROUTE_LOG) {
-                    LogPage(
-                        logSaveTreeUri = settings.logSaveTreeUri,
-                        onNavigateBack = { navController.popBackStack() }
-                    )
-                }
-                composable(ROUTE_LICENSE) {
-                    LicensePage(
-                        onNavigateBack = { navController.popBackStack() }
-                    )
+
+            // 配置页长按多选时，下方功能栏直接覆盖在底部 Tab 栏之上
+            configSelectionBottomBar?.let { overlayBar ->
+                Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+                    overlayBar()
                 }
             }
         }

@@ -720,7 +720,21 @@ fun SettingsPage(
                 }
             }
 
-            // 8. 允许所有分区卡片（位于关于卡片之前，常规模式禁用）
+            // 8. 文件选择器卡片
+            item {
+                SettingsSection(title = "文件选择器") {
+                    SwitchRow(
+                        title = "使用系统选择器",
+                        subtitle = "开启后添加映射文件夹时调用系统自带选择器；关闭时使用内置多选目录浏览器",
+                        checked = settings.useSystemPicker,
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.updateUseSystemPicker(enabled) }
+                        }
+                    )
+                }
+            }
+
+            // 9. 允许所有分区卡片（位于关于卡片之前，常规模式禁用）
             item {
                 val enabled = settings.runMode == RunMode.ROOT
                 SettingsSection(

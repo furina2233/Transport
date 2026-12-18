@@ -176,6 +176,14 @@ class VirtualTreeRepository(private val context: Context) {
      * 递归删除节点及其所有子节点
      */
     suspend fun deleteNode(nodeId: String) {
+        deleteNodes(setOf(nodeId))
+    }
+
+    /**
+     * 批量递归删除多个节点及其子节点
+     */
+    suspend fun deleteNodes(nodeIds: Set<String>) {
+        if (nodeIds.isEmpty()) return
         context.virtualTreeDataStore.edit { prefs ->
             val current = decodeNodes(prefs[nodesKey])
             val toDelete = mutableSetOf<String>()
@@ -183,10 +191,100 @@ class VirtualTreeRepository(private val context: Context) {
                 toDelete.add(id)
                 current.filter { it.parentId == id }.forEach { collect(it.id) }
             }
-            collect(nodeId)
+            nodeIds.forEach { collect(it) }
             val remaining = current.filterNot { it.id in toDelete }
             prefs[nodesKey] = json.encodeToString(remaining)
         }
+    }
+
+    /**
+     * 将选中的虚拟节点及其子树复制到目标虚拟目录
+     */
+    suspend fun copyNodes(nodeIds: Set<String>, targetParentId: String?): Result<Int> {
+        if (nodeIds.isEmpty()) return Result.success(0)
+        var copiedTopCount = 0
+        context.virtualTreeDataStore.edit { prefs ->
+            val current = decodeNodes(prefs[nodesKey]).toMutableList()
+            val byId = current.associateBy { it.id }
+
+            fun isDescendant(ancestorId: String, candidateId: String?): Boolean {
+                var cur = candidateId
+                while (cur != null) {
+                    if (cur == ancestorId) return true
+                    cur = byId[cur]?.parentId
+                }
+                return false
+            }
+
+            fun cloneSubtree(orig: VirtualNode, newParentId: String?, topLevel: Boolean) {
+                val baseName = orig.name
+                var finalName = baseName
+                if (topLevel) {
+                    var suffix = 1
+                    while (current.any { it.parentId == newParentId && it.name.equals(finalName, ignoreCase = true) }) {
+                        finalName = "${baseName}_$suffix"
+                        suffix++
+                    }
+                }
+                val newId = UUID.randomUUID().toString()
+                current += orig.copy(id = newId, parentId = newParentId, name = finalName)
+                byId.values.filter { it.parentId == orig.id }.forEach { child ->
+                    cloneSubtree(child, newId, topLevel = false)
+                }
+            }
+
+            for (id in nodeIds) {
+                val node = byId[id] ?: continue
+                if (isDescendant(node.id, targetParentId)) continue
+                cloneSubtree(node, targetParentId, topLevel = true)
+                copiedTopCount++
+            }
+            prefs[nodesKey] = json.encodeToString(current)
+        }
+        return Result.success(copiedTopCount)
+    }
+
+    /**
+     * 将选中的虚拟节点移动到目标虚拟目录
+     */
+    suspend fun moveNodes(nodeIds: Set<String>, targetParentId: String?): Result<Int> {
+        if (nodeIds.isEmpty()) return Result.success(0)
+        var movedCount = 0
+        context.virtualTreeDataStore.edit { prefs ->
+            val current = decodeNodes(prefs[nodesKey]).toMutableList()
+            val byId = current.associateBy { it.id }
+
+            fun isDescendant(ancestorId: String, candidateId: String?): Boolean {
+                var cur = candidateId
+                while (cur != null) {
+                    if (cur == ancestorId) return true
+                    cur = byId[cur]?.parentId
+                }
+                return false
+            }
+
+            for (id in nodeIds) {
+                val idx = current.indexOfFirst { it.id == id }
+                if (idx < 0) continue
+                val node = current[idx]
+                if (node.parentId == targetParentId || isDescendant(node.id, targetParentId)) continue
+                var finalName = node.name
+                var suffix = 1
+                while (current.any {
+                        it.id != node.id &&
+                            it.parentId == targetParentId &&
+                            it.name.equals(finalName, ignoreCase = true)
+                    }
+                ) {
+                    finalName = "${node.name}_$suffix"
+                    suffix++
+                }
+                current[idx] = node.copy(parentId = targetParentId, name = finalName)
+                movedCount++
+            }
+            prefs[nodesKey] = json.encodeToString(current)
+        }
+        return Result.success(movedCount)
     }
 
     private fun decodeNodes(raw: String?): List<VirtualNode> {
