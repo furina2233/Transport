@@ -143,13 +143,23 @@ class MdnsRootEngine(
             }
 
             if (useSmb) {
+                val extraCleanup = if (hotspot.interfaceName.isNotBlank()) {
+                    val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
+                    listOf(
+                        "ip route del 224.0.0.0/4 dev '$escIface' 2>/dev/null || true",
+                        "iptables -D INPUT -i '$escIface' -p udp --dport 5353 -j ACCEPT 2>/dev/null || true"
+                    )
+                } else {
+                    emptyList()
+                }
                 val smb = SmbRootEngine(
                     context = context,
                     hotspot = hotspot,
                     settingsProvider = settingsProvider,
                     nodesProvider = nodesProvider,
                     onClientCountChanged = onClientCountChanged,
-                    onActivity = onActivity
+                    onActivity = onActivity,
+                    extraCleanupCommands = extraCleanup
                 )
                 smb.start().getOrThrow()
                 smbEngine = smb
@@ -281,6 +291,12 @@ class FixedIpRootEngine(
             AppLogger.info(TAG, "已无损绑定固定热点 IP ($iface += $targetIp/32)")
 
             if (useSmb) {
+                val extraCleanup = buildList {
+                    add("iptables -D INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || true")
+                    if (targetIp != hotspot.ipAddress) {
+                        add("ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true")
+                    }
+                }
                 val smb = SmbRootEngine(
                     context = context,
                     hotspot = hotspot,
@@ -288,7 +304,8 @@ class FixedIpRootEngine(
                     nodesProvider = nodesProvider,
                     overrideBindIp = targetIp,
                     onClientCountChanged = onClientCountChanged,
-                    onActivity = onActivity
+                    onActivity = onActivity,
+                    extraCleanupCommands = extraCleanup
                 )
                 smb.start().getOrThrow()
                 smbEngine = smb
@@ -368,7 +385,8 @@ class SmbRootEngine(
     private val nodesProvider: () -> List<VirtualNode>,
     private val overrideBindIp: String? = null,
     private val onClientCountChanged: ((Int) -> Unit)? = null,
-    private val onActivity: (() -> Unit)? = null
+    private val onActivity: (() -> Unit)? = null,
+    private val extraCleanupCommands: List<String> = emptyList()
 ) : ShareEngine {
     companion object {
         private const val TAG = "SmbEngine"
@@ -376,29 +394,75 @@ class SmbRootEngine(
         private const val SMB_CONF_PATH = "/data/local/tmp/transport_smb/smb.conf"
         private const val SMB_PASSWD_PATH = "/data/local/tmp/transport_smb/smbpasswd"
         private const val SMB_LOG_PATH = "/data/local/tmp/transport_smb/smbd.log"
+        private const val WATCHDOG_PID_PATH = "/data/local/tmp/transport_smb/watchdog.pid"
+        private const val CLEANUP_SCRIPT_PATH = "/data/local/tmp/transport_smb/cleanup_on_exit.sh"
         private const val INTERNAL_SMB_PORT = 4450
 
         /**
-         * 冷启动兜底：若应用曾被系统强杀导致 smbd 孤儿进程残留，通过 PID 文件精准终止并清理符号链接
+         * 生成精准终止所有内嵌 smbd（含已建立连接派生的子工作进程）的脚本，仅匹配本应用独有的 libtransport_smb.so
+         */
+        private fun buildStopAllSmbdScript(): String = """
+            for pf in '$RUNTIME_DIR'/*.pid; do
+              [ -f "${'$'}pf" ] || continue
+              [ "${'$'}pf" = "$WATCHDOG_PID_PATH" ] && continue
+              PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
+              if [ -n "${'$'}PID" ] && [ "${'$'}PID" -gt 1 ] 2>/dev/null; then
+                kill -TERM "${'$'}PID" 2>/dev/null || true
+              fi
+              rm -f "${'$'}pf"
+            done
+            for p in /proc/[0-9]*; do
+              PID=${'$'}{p#/proc/}
+              [ "${'$'}PID" -gt 1 ] 2>/dev/null || continue
+              if tr '\0' ' ' < "${'$'}p/cmdline" 2>/dev/null | grep -q 'libtransport_smb\.so'; then
+                kill -TERM "${'$'}PID" 2>/dev/null || true
+              fi
+            done
+            sleep 0.3 2>/dev/null || sleep 1
+            for p in /proc/[0-9]*; do
+              PID=${'$'}{p#/proc/}
+              [ "${'$'}PID" -gt 1 ] 2>/dev/null || continue
+              if tr '\0' ' ' < "${'$'}p/cmdline" 2>/dev/null | grep -q 'libtransport_smb\.so'; then
+                kill -KILL "${'$'}PID" 2>/dev/null || true
+              fi
+            done
+        """.trimIndent()
+
+        /**
+         * 冷启动兜底：若应用曾被系统强杀导致 smbd（含子进程）或看门狗残留，精准终止并清理符号链接
          */
         suspend fun cleanupOrphanIfNeeded(context: Context) = withContext(Dispatchers.IO) {
-            val check = RootShellHelper.exec("ls '$RUNTIME_DIR'/*.pid 2>/dev/null")
-            if (check.out.none { it.isNotBlank() }) return@withContext
+            val check = RootShellHelper.exec(
+                """
+                if [ -f '$CLEANUP_SCRIPT_PATH' ] || ls '$RUNTIME_DIR'/*.pid >/dev/null 2>&1; then
+                  echo "found"
+                else
+                  for p in /proc/[0-9]*; do
+                    if tr '\0' ' ' < "${'$'}p/cmdline" 2>/dev/null | grep -q 'libtransport_smb\.so'; then
+                      echo "found"
+                      break
+                    fi
+                  done
+                fi
+                """.trimIndent()
+            )
+            if (check.out.none { it.trim() == "found" }) return@withContext
             val shareRoot = RootShellHelper.escapeSingleQuotes(
                 com.lff.transport.core.vfs.AppStorageHelper.getStorageRootDir(context).absolutePath
             )
             RootShellHelper.exec(
                 """
-                for pf in '$RUNTIME_DIR'/*.pid; do
-                  if [ -f "${'$'}pf" ]; then
-                    PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
-                    if [ -n "${'$'}PID" ] && [ "${'$'}PID" -gt 1 ] 2>/dev/null; then
-                      kill -TERM "${'$'}PID" 2>/dev/null || true
-                    fi
-                    rm -f "${'$'}pf"
-                  fi
-                done
+                if [ -f '$WATCHDOG_PID_PATH' ]; then
+                  WPID=${'$'}(cat '$WATCHDOG_PID_PATH' 2>/dev/null)
+                  [ -n "${'$'}WPID" ] && [ "${'$'}WPID" -gt 1 ] 2>/dev/null && kill -TERM "${'$'}WPID" 2>/dev/null || true
+                  rm -f '$WATCHDOG_PID_PATH'
+                fi
+                if [ -f '$CLEANUP_SCRIPT_PATH' ]; then
+                  sh '$CLEANUP_SCRIPT_PATH' 2>/dev/null || true
+                  rm -f '$CLEANUP_SCRIPT_PATH'
+                fi
                 """.trimIndent(),
+                buildStopAllSmbdScript(),
                 "find '$shareRoot' -type l -delete 2>/dev/null || true",
                 "rm -f '$SMB_CONF_PATH' '$SMB_PASSWD_PATH'"
             )
@@ -435,6 +499,7 @@ class SmbRootEngine(
                 val nodes = nodesProvider()
 
                 // 1. 清理残留进程并准备隔离运行目录与持久化共享根（不删除已有存储文件与空文件夹）
+                stopAppExitWatchdog()
                 stopExistingSmbd()
                 val escShareRoot = RootShellHelper.escapeSingleQuotes(persistentShareRoot)
                 RootShellHelper.exec(
@@ -468,6 +533,7 @@ class SmbRootEngine(
                     )
                     portRuleAdded = fwd.isSuccess
                 }
+                startAppExitWatchdog(listenPort)
                 startClientMonitor(listenPort)
                 AppLogger.info(TAG, "SMB 服务已启动: $mappingAddress (port=$listenPort, bin=$smbdBin)")
             }.onFailure {
@@ -494,6 +560,7 @@ class SmbRootEngine(
     }
 
     private suspend fun stopLocked() {
+        stopAppExitWatchdog()
         stopClientMonitor()
         stopExistingSmbd()
         if (portRuleAdded && hotspot.interfaceName.isNotBlank()) {
@@ -505,9 +572,51 @@ class SmbRootEngine(
         }
         // 仅清理映射符号链接与临时配置文件，保留应用数据目录中电脑新增的文件与空文件夹
         clearMappingSymlinks()
-        RootShellHelper.exec("rm -f '$SMB_CONF_PATH' '$SMB_PASSWD_PATH'")
+        RootShellHelper.exec("rm -f '$SMB_CONF_PATH' '$SMB_PASSWD_PATH' '$CLEANUP_SCRIPT_PATH'")
         onClientCountChanged?.invoke(0)
         AppLogger.info(TAG, "SMB 服务已停止并保留应用存储数据")
+    }
+
+    /**
+     * 启动独立进程看门狗：监听本应用进程 PID，一旦应用在最近任务被划掉或遭系统 SIGKILL，
+     * 1 秒内自动终止全部 smbd 进程（含活跃连接子进程）并清理防火墙规则与临时符号链接
+     */
+    private suspend fun startAppExitWatchdog(listenPort: Int) {
+        stopAppExitWatchdog()
+        val appPid = android.os.Process.myPid()
+        val escShareRoot = RootShellHelper.escapeSingleQuotes(persistentShareRoot)
+        val cleanupLines = mutableListOf<String>()
+        cleanupLines += "#!/system/bin/sh"
+        cleanupLines += buildStopAllSmbdScript()
+        if (hotspot.interfaceName.isNotBlank()) {
+            val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
+            cleanupLines += "iptables -D INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || true"
+        }
+        cleanupLines += extraCleanupCommands
+        cleanupLines += "find '$escShareRoot' -type l -delete 2>/dev/null || true"
+        cleanupLines += "rm -f '$SMB_CONF_PATH' '$SMB_PASSWD_PATH'"
+
+        val escScript = RootShellHelper.escapeSingleQuotes(cleanupLines.joinToString("\n"))
+        RootShellHelper.exec(
+            "printf '%s\\n' '$escScript' > '$CLEANUP_SCRIPT_PATH'",
+            "chmod 700 '$CLEANUP_SCRIPT_PATH'",
+            "nohup sh -c 'echo \$\$ > \"$WATCHDOG_PID_PATH\"; while [ -d \"/proc/$appPid\" ]; do sleep 1; done; sh \"$CLEANUP_SCRIPT_PATH\"; rm -f \"$WATCHDOG_PID_PATH\" \"$CLEANUP_SCRIPT_PATH\"' </dev/null >/dev/null 2>&1 &"
+        )
+    }
+
+    private suspend fun stopAppExitWatchdog() {
+        RootShellHelper.exec(
+            """
+            if [ -f '$WATCHDOG_PID_PATH' ]; then
+              WPID=${'$'}(cat '$WATCHDOG_PID_PATH' 2>/dev/null)
+              if [ -n "${'$'}WPID" ] && [ "${'$'}WPID" -gt 1 ] 2>/dev/null; then
+                kill -TERM "${'$'}WPID" 2>/dev/null || true
+              fi
+              rm -f '$WATCHDOG_PID_PATH'
+            fi
+            rm -f '$CLEANUP_SCRIPT_PATH'
+            """.trimIndent()
+        )
     }
 
     /**
@@ -639,30 +748,18 @@ class SmbRootEngine(
     }
 
     private suspend fun stopExistingSmbd() {
-        RootShellHelper.exec(
-            """
-            for pf in '$RUNTIME_DIR'/*.pid; do
-              if [ -f "${'$'}pf" ]; then
-                PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
-                if [ -n "${'$'}PID" ] && [ "${'$'}PID" -gt 1 ] 2>/dev/null; then
-                  kill -TERM "${'$'}PID" 2>/dev/null || true
-                fi
-                rm -f "${'$'}pf"
-              fi
-            done
-            """.trimIndent()
-        )
+        RootShellHelper.exec(buildStopAllSmbdScript())
     }
 
     private suspend fun isSmbdAlive(): Boolean {
         val res = RootShellHelper.exec(
             """
             for pf in '$RUNTIME_DIR'/*.pid; do
-              if [ -f "${'$'}pf" ]; then
-                PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
-                if [ -n "${'$'}PID" ] && kill -0 "${'$'}PID" 2>/dev/null; then
-                  echo "${'$'}PID"
-                fi
+              [ -f "${'$'}pf" ] || continue
+              [ "${'$'}pf" = "$WATCHDOG_PID_PATH" ] && continue
+              PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
+              if [ -n "${'$'}PID" ] && kill -0 "${'$'}PID" 2>/dev/null; then
+                echo "${'$'}PID"
               fi
             done
             """.trimIndent()
