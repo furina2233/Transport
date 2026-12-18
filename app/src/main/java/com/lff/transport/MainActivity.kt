@@ -56,8 +56,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.lff.transport.core.power.BatteryOptimizationHelper
+import com.lff.transport.core.server.SmbRootEngine
 import com.lff.transport.core.vfs.QuickAccessHelper
 import com.lff.transport.data.model.AppSettings
+import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.repository.SettingsRepository
 import com.lff.transport.data.repository.VirtualTreeRepository
 import com.lff.transport.service.TransportServiceController
@@ -91,6 +93,15 @@ class MainActivity : ComponentActivity() {
         if (QuickAccessHelper.isShareIntent(intent)) {
             processIncomingShareIntent(Intent(intent))
             intent.action = null
+        }
+        // 冷启动兜底：服务未运行时清理可能因系统强杀残留的 ROOT SMB 孤儿进程
+        lifecycleScope.launch {
+            if (!TransportServiceController.state.value.isRunning) {
+                val settings = SettingsRepository(applicationContext).getSnapshot()
+                if (settings.runMode == RunMode.ROOT) {
+                    SmbRootEngine.cleanupOrphanIfNeeded(applicationContext)
+                }
+            }
         }
         setContent {
             TransportAppRoot(navigateToConfigSignal = navigateToConfigSignal.value)

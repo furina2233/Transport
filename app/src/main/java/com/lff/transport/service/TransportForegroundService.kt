@@ -42,8 +42,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -474,25 +476,58 @@ class TransportForegroundService : Service() {
         nm.createNotificationChannel(channel)
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        AppLogger.info(TAG, "应用已从最近任务关闭，正在停止所有共享服务...")
+        stopEverythingSynchronously("应用已关闭，服务已停止")
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        stopEverythingSynchronously("")
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    /**
+     * 在应用被划掉或服务销毁时同步停止引擎、释放锁并复位状态，防止外部守护进程（如 smbd）残留
+     */
+    private fun stopEverythingSynchronously(reason: String) {
         guardJob?.cancel()
+        guardJob = null
         treeSyncJob?.cancel()
+        treeSyncJob = null
         treeReloadJob?.cancel()
+        treeReloadJob = null
         settingsSyncJob?.cancel()
+        settingsSyncJob = null
         hotReloadJob?.cancel()
+        hotReloadJob = null
         unregisterHotspotReceiver()
         releaseLocks()
+
         val engine = currentEngine
         currentEngine = null
         if (engine != null) {
-            CoroutineScope(Dispatchers.IO).launch {
-                runCatching { engine.stop() }
+            runCatching {
+                runBlocking(Dispatchers.IO) {
+                    withTimeoutOrNull(3000L) {
+                        engine.stop()
+                    }
+                }
             }
         }
-        if (TransportServiceController.state.value.isRunning) {
-            TransportServiceController.updateState(ServiceRuntimeState(isRunning = false))
+        if (TransportServiceController.state.value.isRunning || reason.isNotBlank()) {
+            TransportServiceController.updateState(
+                ServiceRuntimeState(
+                    isRunning = false,
+                    mappingAddress = "",
+                    activePort = 0,
+                    activeClientCount = 0,
+                    statusMessage = reason
+                )
+            )
         }
-        serviceScope.cancel()
-        super.onDestroy()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
     }
 }

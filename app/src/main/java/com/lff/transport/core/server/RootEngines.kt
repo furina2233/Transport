@@ -377,6 +377,33 @@ class SmbRootEngine(
         private const val SMB_PASSWD_PATH = "/data/local/tmp/transport_smb/smbpasswd"
         private const val SMB_LOG_PATH = "/data/local/tmp/transport_smb/smbd.log"
         private const val INTERNAL_SMB_PORT = 4450
+
+        /**
+         * 冷启动兜底：若应用曾被系统强杀导致 smbd 孤儿进程残留，通过 PID 文件精准终止并清理符号链接
+         */
+        suspend fun cleanupOrphanIfNeeded(context: Context) = withContext(Dispatchers.IO) {
+            val check = RootShellHelper.exec("ls '$RUNTIME_DIR'/*.pid 2>/dev/null")
+            if (check.out.none { it.isNotBlank() }) return@withContext
+            val shareRoot = RootShellHelper.escapeSingleQuotes(
+                com.lff.transport.core.vfs.AppStorageHelper.getStorageRootDir(context).absolutePath
+            )
+            RootShellHelper.exec(
+                """
+                for pf in '$RUNTIME_DIR'/*.pid; do
+                  if [ -f "${'$'}pf" ]; then
+                    PID=${'$'}(cat "${'$'}pf" 2>/dev/null)
+                    if [ -n "${'$'}PID" ] && [ "${'$'}PID" -gt 1 ] 2>/dev/null; then
+                      kill -TERM "${'$'}PID" 2>/dev/null || true
+                    fi
+                    rm -f "${'$'}pf"
+                  fi
+                done
+                """.trimIndent(),
+                "find '$shareRoot' -type l -delete 2>/dev/null || true",
+                "rm -f '$SMB_CONF_PATH' '$SMB_PASSWD_PATH'"
+            )
+            AppLogger.info(TAG, "已清理残留的 SMB 孤儿进程与临时映射")
+        }
     }
 
     // 直接复用应用私有持久化数据目录作为 SMB 共享根，保留电脑新增的文件与空文件夹
