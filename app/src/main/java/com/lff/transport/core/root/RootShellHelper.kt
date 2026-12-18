@@ -12,6 +12,13 @@ object RootShellHelper {
     private const val TAG = "RootShell"
 
     /**
+     * 查询已缓存的 ROOT 会话授权状态（不主动弹出授权弹窗）
+     */
+    fun isRootGrantedCached(): Boolean = runCatching {
+        Shell.getCachedShell()?.isRoot == true
+    }.getOrDefault(false)
+
+    /**
      * 请求并校验当前是否具备 ROOT 权限
      */
     suspend fun requestRootAccess(): Boolean = withContext(Dispatchers.IO) {

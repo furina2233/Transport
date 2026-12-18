@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lff.transport.BuildConfig
 import com.lff.transport.core.log.PortChecker
 import com.lff.transport.core.power.BatteryOptimizationHelper
@@ -86,10 +91,50 @@ fun SettingsPage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     // 运行模式卡片草稿状态
     var selectedRunMode by remember(settings.runMode) { mutableStateOf(settings.runMode) }
+
+    // 运行环境检测项实时状态（返回页面时自动刷新）
+    var isIgnoringBattery by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    var hasAllFilesAccess by remember {
+        mutableStateOf(BatteryOptimizationHelper.hasAllFilesAccess())
+    }
+    var isShizukuAvailable by remember {
+        mutableStateOf(ShizukuHelper.isServiceAvailable())
+    }
+    var hasShizukuPermission by remember {
+        mutableStateOf(ShizukuHelper.hasPermission())
+    }
+    var isRootGranted by remember {
+        mutableStateOf(RootShellHelper.isRootGrantedCached())
+    }
+
+    fun refreshRuntimeChecks() {
+        isIgnoringBattery = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+        hasAllFilesAccess = BatteryOptimizationHelper.hasAllFilesAccess()
+        isShizukuAvailable = ShizukuHelper.isServiceAvailable()
+        hasShizukuPermission = ShizukuHelper.hasPermission()
+        if (RootShellHelper.isRootGrantedCached()) {
+            isRootGranted = true
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshRuntimeChecks()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     // ROOT 映射方式卡片草稿状态
     var selectedRootMapping by remember(settings.rootMappingMode) { mutableStateOf(settings.rootMappingMode) }
@@ -191,6 +236,103 @@ fun SettingsPage(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+                    // 运行环境检测项（状态实时随系统设置更新，满足条件时禁用跳转/授权按钮）
+                    PermissionCheckRow(
+                        title = "后台电源策略",
+                        subtitle = if (isIgnoringBattery) {
+                            "当前状态：无限制（已忽略电池优化）"
+                        } else {
+                            "当前状态：受系统省电限制，建议设为无限制以防后台断流"
+                        },
+                        buttonText = "跳转",
+                        buttonEnabled = !isIgnoringBattery,
+                        onButtonClick = {
+                            val opened = BatteryOptimizationHelper.openBatteryOptimizationSettings(context)
+                            if (!opened) {
+                                alertTitle = "后台电源策略设置指引"
+                                alertMessage = BatteryOptimizationHelper.getBatteryOptimizationGuideText()
+                            }
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    PermissionCheckRow(
+                        title = "所有文件访问权限",
+                        subtitle = if (hasAllFilesAccess) {
+                            "当前状态：已授权（可浏览与共享本机存储目录）"
+                        } else {
+                            "当前状态：未授权，开启后才能访问并共享本地目录"
+                        },
+                        buttonText = "跳转",
+                        buttonEnabled = !hasAllFilesAccess,
+                        onButtonClick = {
+                            val opened = BatteryOptimizationHelper.openAllFilesAccessSettings(context)
+                            if (!opened) {
+                                alertTitle = "所有文件访问权限设置指引"
+                                alertMessage = BatteryOptimizationHelper.getAllFilesAccessGuideText()
+                            }
+                        }
+                    )
+
+                    if (selectedRunMode == RunMode.SHIZUKU) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        PermissionCheckRow(
+                            title = "Shizuku 授权",
+                            subtitle = when {
+                                hasShizukuPermission -> "当前状态：已授权（可访问受限目录）"
+                                isShizukuAvailable -> "当前状态：Shizuku 服务运行中，尚未授予本应用权限"
+                                else -> "当前状态：未检测到运行中的 Shizuku 服务"
+                            },
+                            buttonText = "授权",
+                            buttonEnabled = !hasShizukuPermission,
+                            onButtonClick = {
+                                scope.launch {
+                                    ShizukuHelper.requestPermission()
+                                        .onSuccess {
+                                            refreshRuntimeChecks()
+                                            ShizukuHelper.applySystemExemptions(context)
+                                            refreshRuntimeChecks()
+                                            Toast.makeText(context, "已获得 Shizuku 授权", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { err ->
+                                            refreshRuntimeChecks()
+                                            alertTitle = "Shizuku 授权指引"
+                                            alertMessage = err.message ?: "请先安装并启动 Shizuku，再点击授权。"
+                                        }
+                                }
+                            }
+                        )
+                    }
+
+                    if (selectedRunMode == RunMode.ROOT) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        PermissionCheckRow(
+                            title = "ROOT 权限",
+                            subtitle = if (isRootGranted) {
+                                "当前状态：已获取 ROOT 权限"
+                            } else {
+                                "当前状态：未获取或尚未检测 ROOT 权限"
+                            },
+                            buttonText = "授权",
+                            buttonEnabled = !isRootGranted,
+                            onButtonClick = {
+                                scope.launch {
+                                    val granted = RootShellHelper.requestRootAccess()
+                                    isRootGranted = granted
+                                    if (granted) {
+                                        Toast.makeText(context, "已获取 ROOT 权限", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        alertTitle = "ROOT 权限指引"
+                                        alertMessage = "未能获取到设备的 ROOT 权限，请在 ROOT 管理器中授予 Transport 超级用户权限后重试。"
+                                    }
+                                }
+                            }
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Row(
@@ -201,46 +343,13 @@ fun SettingsPage(
                             enabled = selectedRunMode != settings.runMode,
                             onClick = {
                                 scope.launch {
-                                    when (selectedRunMode) {
-                                        RunMode.NORMAL -> {
-                                            settingsRepository.updateRunMode(RunMode.NORMAL)
-                                            if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
-                                                val opened = BatteryOptimizationHelper.openBatteryOptimizationSettings(context)
-                                                if (!opened) {
-                                                    alertTitle = "省电策略建议"
-                                                    alertMessage = "未能自动打开系统省电策略设置页面，建议手动前往系统设置将本应用的电池优化改为“无限制”，以确保后台稳定传输。"
-                                                }
-                                            } else {
-                                                Toast.makeText(context, "已应用常规模式", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-
-                                        RunMode.SHIZUKU -> {
-                                            ShizukuHelper.requestPermission()
-                                                .onSuccess {
-                                                    settingsRepository.updateRunMode(RunMode.SHIZUKU)
-                                                    ShizukuHelper.applySystemExemptions(context)
-                                                    Toast.makeText(context, "已授权并应用 Shizuku 模式", Toast.LENGTH_SHORT).show()
-                                                }
-                                                .onFailure { err ->
-                                                    selectedRunMode = settings.runMode
-                                                    alertTitle = "Shizuku 授权失败"
-                                                    alertMessage = err.message ?: "未能连接或获取 Shizuku 授权，请确认 Shizuku 正在运行。"
-                                                }
-                                        }
-
-                                        RunMode.ROOT -> {
-                                            val granted = RootShellHelper.requestRootAccess()
-                                            if (granted) {
-                                                settingsRepository.updateRunMode(RunMode.ROOT)
-                                                Toast.makeText(context, "已获取 ROOT 权限并应用 ROOT 模式", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                selectedRunMode = settings.runMode
-                                                alertTitle = "获取 ROOT 权限失败"
-                                                alertMessage = "未能获取到设备的 ROOT 权限，无法切换至 ROOT 模式。"
-                                            }
-                                        }
+                                    settingsRepository.updateRunMode(selectedRunMode)
+                                    val modeLabel = when (selectedRunMode) {
+                                        RunMode.NORMAL -> "常规模式"
+                                        RunMode.SHIZUKU -> "Shizuku 模式"
+                                        RunMode.ROOT -> "ROOT 模式"
                                     }
+                                    Toast.makeText(context, "已应用$modeLabel", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         ) {
@@ -928,5 +1037,41 @@ private fun SwitchRow(
             enabled = enabled,
             onCheckedChange = onCheckedChange
         )
+    }
+}
+
+@Composable
+private fun PermissionCheckRow(
+    title: String,
+    subtitle: String,
+    buttonText: String,
+    buttonEnabled: Boolean,
+    onButtonClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        FilledTonalButton(
+            onClick = onButtonClick,
+            enabled = buttonEnabled,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Text(buttonText)
+        }
     }
 }
