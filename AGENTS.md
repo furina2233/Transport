@@ -7,6 +7,7 @@
 
 ## 2. 构建与签名约定
 - 日常开发与修改后仅执行 `.\gradlew.bat assembleDebug` 构建 Debug 包验证，除非用户明确要求，不主动构建 Release 包。
+- 当进行简单的改动（如仅文本描述、数值改动、简单逻辑改动）时，不进行 Debug 构建验证。
 - Release 构建已开启 R8 混淆、资源缩减与签名，签名参数从根目录 `local.properties` 读取（`STORE_FILE_PATH`、`STORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`），`local.properties` 严禁提交至 Git。
 - `targetSdk` 固定对应 Android 16（API `36`），`minSdk` 为 `30`。
 

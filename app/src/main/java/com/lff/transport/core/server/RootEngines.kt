@@ -578,8 +578,8 @@ class SmbRootEngine(
     }
 
     /**
-     * 启动独立进程看门狗：监听本应用进程 PID，一旦应用在最近任务被划掉或遭系统 SIGKILL，
-     * 1 秒内自动终止全部 smbd 进程（含活跃连接子进程）并清理防火墙规则与临时符号链接
+     * 启动独立进程看门狗：每 5 秒监听一次本应用进程 PID，一旦应用在最近任务被划掉或遭系统 SIGKILL，
+     * 5 秒内自动终止全部 smbd 进程（含活跃连接子进程）并清理防火墙规则与临时符号链接
      */
     private suspend fun startAppExitWatchdog(listenPort: Int) {
         stopAppExitWatchdog()
@@ -600,7 +600,7 @@ class SmbRootEngine(
         RootShellHelper.exec(
             "printf '%s\\n' '$escScript' > '$CLEANUP_SCRIPT_PATH'",
             "chmod 700 '$CLEANUP_SCRIPT_PATH'",
-            "nohup sh -c 'echo \$\$ > \"$WATCHDOG_PID_PATH\"; while [ -d \"/proc/$appPid\" ]; do sleep 1; done; sh \"$CLEANUP_SCRIPT_PATH\"; rm -f \"$WATCHDOG_PID_PATH\" \"$CLEANUP_SCRIPT_PATH\"' </dev/null >/dev/null 2>&1 &"
+            "nohup sh -c 'echo \$\$ > \"$WATCHDOG_PID_PATH\"; while [ -d \"/proc/$appPid\" ]; do sleep 5; done; sh \"$CLEANUP_SCRIPT_PATH\"; rm -f \"$WATCHDOG_PID_PATH\" \"$CLEANUP_SCRIPT_PATH\"' </dev/null >/dev/null 2>&1 &"
         )
     }
 
