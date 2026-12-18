@@ -10,7 +10,16 @@ import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.RootTransportProtocol
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.InetAddress
@@ -138,7 +147,9 @@ class MdnsRootEngine(
                     context = context,
                     hotspot = hotspot,
                     settingsProvider = settingsProvider,
-                    nodesProvider = nodesProvider
+                    nodesProvider = nodesProvider,
+                    onClientCountChanged = onClientCountChanged,
+                    onActivity = onActivity
                 )
                 smb.start().getOrThrow()
                 smbEngine = smb
@@ -193,11 +204,11 @@ class MdnsRootEngine(
         ftpServer = null
         smbEngine?.stop()
         smbEngine = null
-        if (multicastRouteAdded && hotspot.interfaceName.isNotBlank()) {
+        if (hotspot.interfaceName.isNotBlank()) {
             val iface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
             RootShellHelper.exec(
-                "ip route del 224.0.0.0/4 dev '$iface' 2>/dev/null",
-                "iptables -D INPUT -i '$iface' -p udp --dport 5353 -j ACCEPT 2>/dev/null"
+                "ip route del 224.0.0.0/4 dev '$iface' 2>/dev/null || true",
+                "iptables -D INPUT -i '$iface' -p udp --dport 5353 -j ACCEPT 2>/dev/null || true"
             )
             multicastRouteAdded = false
         }
@@ -275,7 +286,9 @@ class FixedIpRootEngine(
                     hotspot = hotspot,
                     settingsProvider = settingsProvider,
                     nodesProvider = nodesProvider,
-                    overrideBindIp = targetIp
+                    overrideBindIp = targetIp,
+                    onClientCountChanged = onClientCountChanged,
+                    onActivity = onActivity
                 )
                 smb.start().getOrThrow()
                 smbEngine = smb
@@ -298,8 +311,9 @@ class FixedIpRootEngine(
                 ftpServer = ftp
 
                 if (initialSettings.fixedIpForwardPort21 && initialSettings.fixedIpPort != 21) {
+                    val natRule = "PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${initialSettings.fixedIpPort}"
                     val fwd = RootShellHelper.exec(
-                        "iptables -t nat -A PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${initialSettings.fixedIpPort}"
+                        "iptables -t nat -C $natRule 2>/dev/null || iptables -t nat -A $natRule"
                     )
                     port21Forwarded = fwd.isSuccess
                     if (port21Forwarded) {
@@ -329,11 +343,14 @@ class FixedIpRootEngine(
                 )
                 port21Forwarded = false
             }
-            if (fixedIpAdded && targetIp != hotspot.ipAddress) {
-                RootShellHelper.exec(
-                    "iptables -D INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || true",
-                    "ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true"
+            if (fixedIpAdded) {
+                val cleanupCmds = mutableListOf(
+                    "iptables -D INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || true"
                 )
+                if (targetIp != hotspot.ipAddress) {
+                    cleanupCmds += "ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true"
+                }
+                RootShellHelper.exec(*cleanupCmds.toTypedArray())
                 fixedIpAdded = false
             }
         }
@@ -349,7 +366,9 @@ class SmbRootEngine(
     private val hotspot: HotspotInfo,
     private val settingsProvider: () -> AppSettings,
     private val nodesProvider: () -> List<VirtualNode>,
-    private val overrideBindIp: String? = null
+    private val overrideBindIp: String? = null,
+    private val onClientCountChanged: ((Int) -> Unit)? = null,
+    private val onActivity: (() -> Unit)? = null
 ) : ShareEngine {
     companion object {
         private const val TAG = "SmbEngine"
@@ -363,12 +382,15 @@ class SmbRootEngine(
     // 直接复用应用私有持久化数据目录作为 SMB 共享根，保留电脑新增的文件与空文件夹
     private val persistentShareRoot: String
         get() = com.lff.transport.core.vfs.AppStorageHelper.getStorageRootDir(context).absolutePath
-    private val createdSymlinks = mutableListOf<String>()
 
+    private val engineMutex = Mutex()
     private var portRuleAdded = false
+    private var activeListenPort: Int = INTERNAL_SMB_PORT
+    private var monitorScope: CoroutineScope? = null
+    private var monitorJob: Job? = null
     private val bindIp: String = overrideBindIp?.takeIf { it.isNotBlank() } ?: hotspot.ipAddress
     private val shareName: String
-        get() = settingsProvider().smbShareName.trim().ifBlank { "Transport" }
+        get() = sanitizeConfigToken(settingsProvider().smbShareName, "Transport")
 
     override val activePort: Int
         get() = if (settingsProvider().smbForwardPort445) 445 else INTERNAL_SMB_PORT
@@ -376,76 +398,129 @@ class SmbRootEngine(
         get() = "\\\\$bindIp\\$shareName"
 
     override suspend fun start(): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            if (!RootShellHelper.requestRootAccess()) {
-                error("未获取到 ROOT 权限，无法启动 SMB 映射")
-            }
+        engineMutex.withLock {
+            runCatching {
+                if (!RootShellHelper.requestRootAccess()) {
+                    error("未获取到 ROOT 权限，无法启动 SMB 映射")
+                }
 
-            val settings = settingsProvider()
-            val nodes = nodesProvider()
+                val settings = settingsProvider()
+                val nodes = nodesProvider()
 
-            // 1. 清理残留进程并准备隔离运行目录与持久化共享根（不删除已有存储文件与空文件夹）
-            stopExistingSmbd()
-            val escShareRoot = RootShellHelper.escapeSingleQuotes(persistentShareRoot)
-            RootShellHelper.exec(
-                "mkdir -p '$RUNTIME_DIR/lock' '$RUNTIME_DIR/state' '$RUNTIME_DIR/cache' '$RUNTIME_DIR/private' '$RUNTIME_DIR/ncalrpc' '$escShareRoot'",
-                "chmod 755 '$RUNTIME_DIR' '$RUNTIME_DIR/ncalrpc' '$escShareRoot'"
-            )
-            clearMappingSymlinks()
-            buildSymlinkTree(nodes)
-
-            // 2. 定位内嵌静态 smbd 二进制
-            val smbdBin = findSmbdBinary()
-                ?: error("未找到内嵌 SMB2/3 服务端二进制（libtransport_smb.so）")
-
-            val listenPort = writeSmbConfig(settings)
-
-            // 必须使用标准 -D 守护进程模式让 smbd 独立 setsid() 建新进程组，禁止传 --no-process-group
-            val startRes = RootShellHelper.exec("'$smbdBin' -s '$SMB_CONF_PATH' -D")
-            kotlinx.coroutines.delay(500L)
-            val alive = isSmbdAlive()
-            if (!startRes.isSuccess || !alive) {
-                val logTail = RootShellHelper.exec("tail -n 20 '$SMB_LOG_PATH' 2>/dev/null").out.joinToString("\n")
-                AppLogger.error(TAG, "smbd 未能正常驻留 (code=${startRes.code}): $logTail")
-                error("SMB 服务启动失败：${logTail.lines().lastOrNull().orEmpty().ifBlank { "请查看运行日志" }}")
-            }
-
-            if (hotspot.interfaceName.isNotBlank()) {
-                val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
-                val fwd = RootShellHelper.exec(
-                    "iptables -C INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || iptables -I INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT"
+                // 1. 清理残留进程并准备隔离运行目录与持久化共享根（不删除已有存储文件与空文件夹）
+                stopExistingSmbd()
+                val escShareRoot = RootShellHelper.escapeSingleQuotes(persistentShareRoot)
+                RootShellHelper.exec(
+                    "mkdir -p '$RUNTIME_DIR/lock' '$RUNTIME_DIR/state' '$RUNTIME_DIR/cache' '$RUNTIME_DIR/private' '$RUNTIME_DIR/ncalrpc' '$escShareRoot'",
+                    "chmod 755 '$RUNTIME_DIR' '$RUNTIME_DIR/ncalrpc' '$escShareRoot'"
                 )
-                portRuleAdded = fwd.isSuccess
+                clearMappingSymlinks()
+                buildSymlinkTree(nodes)
+
+                // 2. 定位内嵌静态 smbd 二进制
+                val smbdBin = findSmbdBinary()
+                    ?: error("未找到内嵌 SMB2/3 服务端二进制（libtransport_smb.so）")
+
+                val listenPort = writeSmbConfig(settings)
+                activeListenPort = listenPort
+
+                // 必须使用标准 -D 守护进程模式让 smbd 独立 setsid() 建新进程组，禁止传 --no-process-group
+                val startRes = RootShellHelper.exec("'$smbdBin' -s '$SMB_CONF_PATH' -D")
+                delay(500L)
+                val alive = isSmbdAlive()
+                if (!startRes.isSuccess || !alive) {
+                    val logTail = RootShellHelper.exec("tail -n 20 '$SMB_LOG_PATH' 2>/dev/null").out.joinToString("\n")
+                    AppLogger.error(TAG, "smbd 未能正常驻留 (code=${startRes.code}): $logTail")
+                    error("SMB 服务启动失败：${logTail.lines().lastOrNull().orEmpty().ifBlank { "请查看运行日志" }}")
+                }
+
+                if (hotspot.interfaceName.isNotBlank()) {
+                    val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
+                    val fwd = RootShellHelper.exec(
+                        "iptables -C INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || iptables -I INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT"
+                    )
+                    portRuleAdded = fwd.isSuccess
+                }
+                startClientMonitor(listenPort)
+                AppLogger.info(TAG, "SMB 服务已启动: $mappingAddress (port=$listenPort, bin=$smbdBin)")
+            }.onFailure {
+                stopLocked()
             }
-            AppLogger.info(TAG, "SMB 服务已启动: $mappingAddress (port=$listenPort, bin=$smbdBin)")
-        }.onFailure {
-            stop()
         }
     }
 
     override suspend fun onConfigChanged(settings: AppSettings, nodes: List<VirtualNode>) = withContext(Dispatchers.IO) {
-        if (!isSmbdAlive()) return@withContext
-        clearMappingSymlinks()
-        buildSymlinkTree(nodes)
-        writeSmbConfig(settings)
-        reloadSmbd()
-        AppLogger.info(TAG, "SMB 配置与目录树已热重载（只读=${settings.readOnly}）")
+        engineMutex.withLock {
+            if (!isSmbdAlive()) return@withLock
+            clearMappingSymlinks()
+            buildSymlinkTree(nodes)
+            writeSmbConfig(settings)
+            reloadSmbd()
+            AppLogger.info(TAG, "SMB 配置与目录树已热重载（只读=${settings.readOnly}）")
+        }
     }
 
     override suspend fun stop() = withContext(Dispatchers.IO) {
+        engineMutex.withLock {
+            stopLocked()
+        }
+    }
+
+    private suspend fun stopLocked() {
+        stopClientMonitor()
         stopExistingSmbd()
         if (portRuleAdded && hotspot.interfaceName.isNotBlank()) {
             val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
-            val listenPort = if (settingsProvider().smbForwardPort445) 445 else INTERNAL_SMB_PORT
             RootShellHelper.exec(
-                "iptables -D INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || true"
+                "iptables -D INPUT -i '$escIface' -p tcp --dport $activeListenPort -j ACCEPT 2>/dev/null || true"
             )
             portRuleAdded = false
         }
         // 仅清理映射符号链接与临时配置文件，保留应用数据目录中电脑新增的文件与空文件夹
         clearMappingSymlinks()
         RootShellHelper.exec("rm -f '$SMB_CONF_PATH' '$SMB_PASSWD_PATH'")
+        onClientCountChanged?.invoke(0)
         AppLogger.info(TAG, "SMB 服务已停止并保留应用存储数据")
+    }
+
+    /**
+     * 周期性统计监听端口上的已建立 TCP 会话数并上报活跃时间，避免 SMB 传输被空闲超时误停
+     */
+    private fun startClientMonitor(listenPort: Int) {
+        stopClientMonitor()
+        if (onClientCountChanged == null && onActivity == null) return
+        val hexPort = listenPort.toString(16).uppercase().padStart(4, '0')
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        monitorScope = scope
+        monitorJob = scope.launch {
+            var lastCount = -1
+            while (isActive) {
+                val res = RootShellHelper.exec(
+                    "awk '\$2 ~ /:$hexPort$/ && \$4 == \"01\" { c++ } END { print c+0 }' /proc/net/tcp /proc/net/tcp6 2>/dev/null"
+                )
+                val count = res.out.firstOrNull()?.trim()?.toIntOrNull() ?: 0
+                if (count > 0) {
+                    onActivity?.invoke()
+                }
+                if (count != lastCount) {
+                    lastCount = count
+                    onClientCountChanged?.invoke(count)
+                }
+                delay(10_000L)
+            }
+        }
+    }
+
+    private fun stopClientMonitor() {
+        monitorJob?.cancel()
+        monitorJob = null
+        monitorScope?.cancel()
+        monitorScope = null
+    }
+
+    private fun sanitizeConfigToken(raw: String, fallback: String): String {
+        val cleaned = raw.trim().replace(Regex("[\\r\\n\\[\\]:\\\\/]"), "")
+        return cleaned.ifBlank { fallback }
     }
 
     private suspend fun writeSmbConfig(settings: AppSettings): Int {
@@ -453,7 +528,7 @@ class SmbRootEngine(
         val guestFlag = if (settings.allowAnonymous) "yes" else "no"
         val mapToGuest = if (settings.allowAnonymous) "Bad User" else "Never"
 
-        val authUser = settings.username.trim().ifBlank { "transport" }
+        val authUser = sanitizeConfigToken(settings.username, "transport")
         if (!settings.allowAnonymous) {
             val ntHash = computeNtHashHex(settings.password)
             val passwdLine = "$authUser:0:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:$ntHash:[U          ]:LCT-00000001:"
@@ -571,7 +646,6 @@ class SmbRootEngine(
     private suspend fun clearMappingSymlinks() {
         val escShareRoot = RootShellHelper.escapeSingleQuotes(persistentShareRoot)
         RootShellHelper.exec("find '$escShareRoot' -type l -delete 2>/dev/null || true")
-        createdSymlinks.clear()
     }
 
     /**
@@ -583,8 +657,9 @@ class SmbRootEngine(
 
         fun buildVirtualRelativePath(node: VirtualNode): String {
             val chain = mutableListOf<String>()
+            val visited = hashSetOf<String>()
             var cur: VirtualNode? = node
-            while (cur != null) {
+            while (cur != null && visited.add(cur.id)) {
                 chain += cur.name
                 cur = cur.parentId?.let { nodeById[it] }
             }
@@ -612,7 +687,6 @@ class SmbRootEngine(
                 "chmod 777 '$escParent'",
                 "ln -sfn '$escSrc' '$escLink'"
             )
-            createdSymlinks += linkPath
         }
     }
 

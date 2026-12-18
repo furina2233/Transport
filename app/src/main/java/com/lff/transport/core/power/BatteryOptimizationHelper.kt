@@ -3,11 +3,11 @@ package com.lff.transport.core.power
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.net.toUri
 
 /**
  * 电池省电策略与管理所有文件权限检测与跳转工具
@@ -202,7 +202,7 @@ object BatteryOptimizationHelper {
     fun openAllFilesAccessSettings(context: Context): Boolean {
         val candidates = listOf(
             Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                data = Uri.parse("package:${context.packageName}")
+                data = "package:${context.packageName}".toUri()
             },
             Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
         )
@@ -217,15 +217,12 @@ object BatteryOptimizationHelper {
 
     private fun buildRequestIgnoreBatteryIntent(pkg: String): Intent =
         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = Uri.parse("package:$pkg")
+            data = "package:$pkg".toUri()
         }
 
     private fun tryStartFirstAvailable(context: Context, candidates: List<Intent>): Boolean {
-        val pm = context.packageManager
         for (intent in candidates) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val resolvable = runCatching { intent.resolveActivity(pm) != null }.getOrDefault(false)
-            if (!resolvable) continue
             val launched = runCatching {
                 context.startActivity(intent)
                 true

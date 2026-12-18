@@ -27,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -36,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lff.transport.core.log.AppLogger
 import com.lff.transport.core.log.LogLevel
 import kotlinx.coroutines.launch
@@ -51,7 +51,7 @@ fun LogPage(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val logs by AppLogger.logs.collectAsState()
+    val logs by AppLogger.logs.collectAsStateWithLifecycle()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -118,7 +118,7 @@ fun LogPage(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(logs.asReversed()) { entry ->
+                items(logs.asReversed(), key = { it.id }) { entry ->
                     val levelColor = when (entry.level) {
                         LogLevel.INFO -> MaterialTheme.colorScheme.primary
                         LogLevel.WARN -> Color(0xFFEF6C00)

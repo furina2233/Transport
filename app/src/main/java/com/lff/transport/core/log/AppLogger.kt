@@ -1,8 +1,8 @@
 package com.lff.transport.core.log
 
 import android.content.Context
-import android.net.Uri
 import android.os.Environment
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +16,7 @@ import java.net.ServerSocket
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 日志级别
@@ -30,6 +31,7 @@ enum class LogLevel(val tag: String) {
  * 单条结构化运行日志
  */
 data class LogEntry(
+    val id: Long,
     val timestamp: String,
     val level: LogLevel,
     val tag: String,
@@ -43,6 +45,7 @@ data class LogEntry(
  */
 object AppLogger {
     private const val MAX_ENTRIES = 1000
+    private val idGenerator = AtomicLong(0L)
     private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
     private val fileTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
     private val cstZone = ZoneId.of("Asia/Shanghai")
@@ -62,6 +65,7 @@ object AppLogger {
 
     private fun append(level: LogLevel, tag: String, message: String) {
         val entry = LogEntry(
+            id = idGenerator.incrementAndGet(),
             timestamp = ZonedDateTime.now(cstZone).format(formatter),
             level = level,
             tag = tag,
@@ -90,7 +94,7 @@ object AppLogger {
 
         if (saveTreeUri.isNotBlank()) {
             val saved = runCatching {
-                val uri = Uri.parse(saveTreeUri)
+                val uri = saveTreeUri.toUri()
                 val dir = DocumentFile.fromTreeUri(context, uri)
                     ?: error("无法访问已配置的日志保存目录")
                 val file = dir.createFile("text/plain", fileName)

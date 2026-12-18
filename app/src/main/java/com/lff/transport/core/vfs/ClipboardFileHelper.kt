@@ -8,12 +8,12 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.lff.transport.core.log.AppLogger
-import com.lff.transport.data.model.VirtualNodeType
 import com.lff.transport.data.repository.VirtualTreeRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 /**
  * 写入系统剪贴板的条目描述符
@@ -31,6 +31,8 @@ object ClipboardFileHelper {
     private const val INTERNAL_AUTHORITY = "com.lff.transport.clipboard"
     private const val PATH_VIRTUAL_DIR = "virtual_dir"
     private const val PATH_REAL_DIR = "real_dir"
+    // 进程级随机令牌，防止外部应用伪造内部剪贴板 URI 读取私有路径
+    private val sessionNonce: String = UUID.randomUUID().toString()
 
     /**
      * 将选中的文件或文件夹写入系统剪贴板
@@ -50,6 +52,7 @@ object ClipboardFileHelper {
                         .appendPath(PATH_VIRTUAL_DIR)
                         .appendQueryParameter("id", item.nodeId)
                         .appendQueryParameter("name", item.name)
+                        .appendQueryParameter("token", sessionNonce)
                         .build()
                 }
 
@@ -60,6 +63,7 @@ object ClipboardFileHelper {
                             .authority(INTERNAL_AUTHORITY)
                             .appendPath(PATH_REAL_DIR)
                             .appendQueryParameter("path", item.file.absolutePath)
+                            .appendQueryParameter("token", sessionNonce)
                             .build()
                     } else if (item.file.exists()) {
                         val contentUri = runCatching {
@@ -70,6 +74,7 @@ object ClipboardFileHelper {
                                 .authority(INTERNAL_AUTHORITY)
                                 .appendPath(PATH_REAL_DIR)
                                 .appendQueryParameter("path", item.file.absolutePath)
+                                .appendQueryParameter("token", sessionNonce)
                                 .build()
                         }
                         uris += contentUri
@@ -200,6 +205,7 @@ object ClipboardFileHelper {
 
     private fun isSupportedFileOrFolderUri(context: Context, uri: Uri): Boolean {
         if (uri.authority == INTERNAL_AUTHORITY) {
+            if (uri.getQueryParameter("token") != sessionNonce) return false
             val seg = uri.pathSegments.firstOrNull()
             return seg == PATH_VIRTUAL_DIR || seg == PATH_REAL_DIR
         }
@@ -248,7 +254,14 @@ object ClipboardFileHelper {
             }
         }.getOrNull()
         if (!queried.isNullOrBlank()) {
-            return queried.replace('/', '_').replace('\\', '_')
+            val sanitized = queried
+                .replace('/', '_')
+                .replace('\\', '_')
+                .replace("\u0000", "")
+                .trim()
+            if (sanitized.isNotEmpty() && sanitized != "." && sanitized != "..") {
+                return sanitized
+            }
         }
         val mime = context.contentResolver.getType(uri)
         val ext = mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
@@ -272,10 +285,18 @@ object ClipboardFileHelper {
     }
 
     private fun copyRecursivelySafe(src: File, dst: File) {
+        val srcCanon = runCatching { src.canonicalPath }.getOrDefault(src.absolutePath)
+        val dstCanon = runCatching { dst.canonicalPath }.getOrDefault(dst.absolutePath)
         if (src.isDirectory) {
+            // 禁止复制到自身或自身子目录，避免无限递归写满存储
+            if (dstCanon == srcCanon || dstCanon.startsWith("$srcCanon${File.separator}")) {
+                error("不能将文件夹复制到自身或其子目录中")
+            }
             dst.mkdirs()
             src.listFiles()?.forEach { child ->
-                copyRecursivelySafe(child, File(dst, child.name))
+                if (!AppStorageHelper.isSymlink(child)) {
+                    copyRecursivelySafe(child, File(dst, child.name))
+                }
             }
         } else {
             src.inputStream().use { input ->

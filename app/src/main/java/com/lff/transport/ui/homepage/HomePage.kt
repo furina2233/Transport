@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +43,9 @@ import com.lff.transport.core.hotspot.HotspotMonitor
 import com.lff.transport.data.model.ServiceRuntimeState
 import com.lff.transport.service.TransportServiceController
 import com.lff.transport.ui.components.PaperPlaneBreathingIcon
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 主页：巨大的启动/停止按钮与服务运行状态展示
@@ -52,6 +56,7 @@ fun HomePage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showHotspotDialog by remember { mutableStateOf(false) }
 
     Column(
@@ -81,11 +86,15 @@ fun HomePage(
                 if (runtimeState.isRunning) {
                     TransportServiceController.stopService(context)
                 } else {
-                    val hotspot = HotspotMonitor.getHotspotInfo(context)
-                    if (!hotspot.isEnabled) {
-                        showHotspotDialog = true
-                    } else {
-                        TransportServiceController.startService(context)
+                    scope.launch {
+                        val hotspot = withContext(Dispatchers.IO) {
+                            HotspotMonitor.getHotspotInfo(context)
+                        }
+                        if (!hotspot.isEnabled) {
+                            showHotspotDialog = true
+                        } else {
+                            TransportServiceController.startService(context)
+                        }
                     }
                 }
             }

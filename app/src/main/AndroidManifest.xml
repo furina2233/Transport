@@ -15,8 +15,21 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!-- 声明常见厂商电源管理包名可见性，提升 Android 11+ 跳转兼容性 -->
+    <queries>
+        <package android:name="com.miui.powerkeeper" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.hihonor.systemmanager" />
+        <package android:name="com.oplus.battery" />
+        <package android:name="com.coloros.powercalculator" />
+        <package android:name="com.vivo.abe" />
+        <package android:name="com.iqoo.powersaving" />
+        <package android:name="com.samsung.android.lool" />
+        <package android:name="com.meizu.safe" />
+    </queries>
+
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="false"
         android:fullBackupContent="@xml/backup_rules"
@@ -24,7 +37,8 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Transport">
+        android:theme="@style/Theme.Transport"
+        tools:targetApi="tiramisu">
 
         <activity
             android:name=".MainActivity"

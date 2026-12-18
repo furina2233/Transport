@@ -76,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,7 +111,6 @@ import com.lff.transport.data.repository.VirtualTreeRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -177,7 +177,7 @@ fun ConfigPage(
     var realSubPath by remember { mutableStateOf("") }
     var realEntries by remember { mutableStateOf<List<ConfigListEntry>>(emptyList()) }
     var virtualStoredEntries by remember { mutableStateOf<List<ConfigListEntry.AppStorageItem>>(emptyList()) }
-    var refreshTick by remember { mutableStateOf(0) }
+    var refreshTick by remember { mutableIntStateOf(0) }
     var isRefreshing by remember { mutableStateOf(false) }
 
     // 多选状态
@@ -265,48 +265,51 @@ fun ConfigPage(
     // 读取当前目录（虚拟层读取应用私有存储新增的文件与空文件夹；真实层读取对应目录内容）
     LaunchedEffect(currentRealDir, openedMountNode, openedAppStorageDir, currentVirtualOnlyPath, nodes, refreshTick) {
         val refreshStartAt = if (isRefreshing) System.currentTimeMillis() else 0L
-        val dir = currentRealDir
-        val mount = openedMountNode
-        val appDir = openedAppStorageDir
-        if (dir != null && (mount != null || appDir != null)) {
-            val latest: List<ConfigListEntry> = withContext(Dispatchers.IO) {
-                val direct = dir.listFiles()
-                    ?.asSequence()
-                    ?.filter { !AppStorageHelper.isSymlink(it) }
-                    ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
-                    ?.map { f ->
-                        if (appDir != null) {
-                            ConfigListEntry.AppStorageItem(f)
-                        } else {
-                            ConfigListEntry.RealItem(f, mount!!.type)
+        try {
+            val dir = currentRealDir
+            val mount = openedMountNode
+            val appDir = openedAppStorageDir
+            if (dir != null && (mount != null || appDir != null)) {
+                val latest: List<ConfigListEntry> = withContext(Dispatchers.IO) {
+                    val direct = dir.listFiles()
+                        ?.asSequence()
+                        ?.filter { !AppStorageHelper.isSymlink(it) }
+                        ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                        ?.map { f ->
+                            if (appDir != null) {
+                                ConfigListEntry.AppStorageItem(f)
+                            } else {
+                                ConfigListEntry.RealItem(f, mount!!.type)
+                            }
                         }
-                    }
-                    ?.toList()
-                direct ?: emptyList()
+                        ?.toList()
+                    direct ?: emptyList()
+                }
+                realEntries = latest
+                virtualStoredEntries = emptyList()
+            } else {
+                realEntries = emptyList()
+                val virtualChildNames = nodes.filter { it.parentId == currentVirtualDirId }
+                    .map { it.name.lowercase() }
+                    .toSet()
+                virtualStoredEntries = withContext(Dispatchers.IO) {
+                    val storageDir = AppStorageHelper.resolveStorageFile(context, currentVirtualOnlyPath)
+                    storageDir.listFiles()
+                        ?.asSequence()
+                        ?.filter { !AppStorageHelper.isSymlink(it) && it.name.lowercase() !in virtualChildNames }
+                        ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                        ?.map { ConfigListEntry.AppStorageItem(it) }
+                        ?.toList()
+                        ?: emptyList()
+                }
             }
-            realEntries = latest
-            virtualStoredEntries = emptyList()
-        } else {
-            realEntries = emptyList()
-            val virtualChildNames = nodes.filter { it.parentId == currentVirtualDirId }
-                .map { it.name.lowercase() }
-                .toSet()
-            virtualStoredEntries = withContext(Dispatchers.IO) {
-                val storageDir = AppStorageHelper.resolveStorageFile(context, currentVirtualOnlyPath)
-                storageDir.listFiles()
-                    ?.asSequence()
-                    ?.filter { !AppStorageHelper.isSymlink(it) && it.name.lowercase() !in virtualChildNames }
-                    ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
-                    ?.map { ConfigListEntry.AppStorageItem(it) }
-                    ?.toList()
-                    ?: emptyList()
+            if (isRefreshing) {
+                val elapsed = System.currentTimeMillis() - refreshStartAt
+                if (elapsed < 420L) {
+                    delay(420L - elapsed)
+                }
             }
-        }
-        if (isRefreshing) {
-            val elapsed = System.currentTimeMillis() - refreshStartAt
-            if (elapsed < 420L) {
-                delay(420L - elapsed)
-            }
+        } finally {
             isRefreshing = false
         }
     }
@@ -609,7 +612,7 @@ fun ConfigPage(
                                         }
                                     )
                                 }
-                                if (openedMountNode == null) {
+                                if (openedMountNode == null && openedAppStorageDir == null) {
                                     DropdownMenuItem(
                                         text = { Text("添加要映射的文件夹") },
                                         leadingIcon = {
@@ -1440,10 +1443,17 @@ private fun resolveUniqueTargetFile(destDir: File, originalName: String): File {
 }
 
 private fun copyRecursivelySafe(src: File, dst: File) {
+    val srcCanon = runCatching { src.canonicalPath }.getOrDefault(src.absolutePath)
+    val dstCanon = runCatching { dst.canonicalPath }.getOrDefault(dst.absolutePath)
     if (src.isDirectory) {
+        if (dstCanon == srcCanon || dstCanon.startsWith("$srcCanon${File.separator}")) {
+            error("不能将文件夹复制到自身或其子目录中")
+        }
         dst.mkdirs()
         src.listFiles()?.forEach { child ->
-            copyRecursivelySafe(child, File(dst, child.name))
+            if (!AppStorageHelper.isSymlink(child)) {
+                copyRecursivelySafe(child, File(dst, child.name))
+            }
         }
     } else {
         src.inputStream().use { input ->

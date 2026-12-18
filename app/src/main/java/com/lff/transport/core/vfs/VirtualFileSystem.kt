@@ -1,8 +1,8 @@
 package com.lff.transport.core.vfs
 
 import android.content.Context
-import android.net.Uri
 import android.os.Environment
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.lff.transport.core.log.AppLogger
 import com.lff.transport.core.root.RootShellHelper
@@ -10,10 +10,10 @@ import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
 import com.topjohnwu.superuser.Shell
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
@@ -65,7 +65,9 @@ class VirtualFileSystem(
      * 规范化虚拟路径（处理 .、.. 与多余斜杠）
      */
     fun normalizePath(basePath: String, target: String): String {
-        val raw = if (target.startsWith("/")) target else "${basePath.trimEnd('/')}/$target"
+        val cleanTarget = target.replace('\\', '/')
+        val cleanBase = basePath.replace('\\', '/')
+        val raw = if (cleanTarget.startsWith("/")) cleanTarget else "${cleanBase.trimEnd('/')}/$cleanTarget"
         val stack = ArrayDeque<String>()
         raw.split('/').forEach { seg ->
             when {
@@ -208,18 +210,30 @@ class VirtualFileSystem(
         if (docFile != null && docFile.exists() && docFile.isFile) {
             val stream = context.contentResolver.openInputStream(docFile.uri) ?: return null
             if (offset > 0L) {
-                var remaining = offset
-                while (remaining > 0L) {
-                    val skipped = stream.skip(remaining)
-                    if (skipped <= 0L) break
-                    remaining -= skipped
+                val ok = runCatching {
+                    var remaining = offset
+                    while (remaining > 0L) {
+                        val skipped = stream.skip(remaining)
+                        if (skipped > 0L) {
+                            remaining -= skipped
+                        } else if (stream.read() == -1) {
+                            break
+                        } else {
+                            remaining -= 1L
+                        }
+                    }
+                    true
+                }.getOrDefault(false)
+                if (!ok) {
+                    runCatching { stream.close() }
+                    return null
                 }
             }
             return stream
         }
 
         if (allowRootRead && realFile != null) {
-            // ROOT 全分区读取兜底
+            // ROOT 全分区读取兜底，关闭流时同步销毁 su 子进程防止进程泄漏
             val escaped = RootShellHelper.escapeSingleQuotes(realFile.absolutePath)
             val cmd = if (offset > 0L) {
                 "tail -c +${offset + 1} '$escaped' 2>/dev/null"
@@ -229,7 +243,14 @@ class VirtualFileSystem(
             val process = runCatching {
                 ProcessBuilder("su", "-c", cmd).start()
             }.getOrNull() ?: return null
-            return process.inputStream
+            return object : FilterInputStream(process.inputStream) {
+                override fun close() {
+                    runCatching { super.close() }
+                    runCatching { process.errorStream.close() }
+                    runCatching { process.outputStream.close() }
+                    runCatching { process.destroy() }
+                }
+            }
         }
         return null
     }
@@ -241,8 +262,12 @@ class VirtualFileSystem(
         if (resolved is ResolvedTarget.AppStorageTarget || resolved == null) {
             if (norm == "/") return null
             val storageFile = AppStorageHelper.resolveStorageFile(context, norm)
-            storageFile.parentFile?.mkdirs()
-            return FileOutputStream(storageFile, append)
+            return runCatching {
+                storageFile.parentFile?.mkdirs()
+                FileOutputStream(storageFile, append)
+            }.onFailure { err ->
+                AppLogger.warn(TAG, "写入应用存储失败 (${storageFile.absolutePath}): ${err.message}")
+            }.getOrNull()
         }
         val target = resolved as? ResolvedTarget.MappedTarget ?: return null
         if (!isMountWritable(target.mountNode)) return null
@@ -387,7 +412,12 @@ class VirtualFileSystem(
     private fun openLocalFileInputStream(file: File, offset: Long): InputStream {
         return if (offset > 0L) {
             val raf = RandomAccessFile(file, "r")
-            raf.seek(offset)
+            try {
+                raf.seek(offset)
+            } catch (e: Exception) {
+                runCatching { raf.close() }
+                throw e
+            }
             object : InputStream() {
                 override fun read(): Int = raf.read()
                 override fun read(b: ByteArray, off: Int, len: Int): Int = raf.read(b, off, len)
@@ -518,7 +548,7 @@ class VirtualFileSystem(
 
     private fun resolveDocumentFile(target: ResolvedTarget.MappedTarget): DocumentFile? {
         val uriStr = target.mountNode.treeUri ?: return null
-        var current = DocumentFile.fromTreeUri(context, Uri.parse(uriStr)) ?: return null
+        var current = DocumentFile.fromTreeUri(context, uriStr.toUri()) ?: return null
         for (seg in target.relativeSegments) {
             current = current.findFile(seg) ?: return null
         }

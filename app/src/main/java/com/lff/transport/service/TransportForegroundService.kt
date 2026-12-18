@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -63,10 +65,11 @@ object TransportServiceController {
     }
 
     fun stopService(context: Context) {
+        if (!_state.value.isRunning) return
         val intent = Intent(context, TransportForegroundService::class.java).apply {
             action = TransportForegroundService.ACTION_STOP
         }
-        context.startService(intent)
+        runCatching { context.startService(intent) }
     }
 }
 
@@ -86,6 +89,7 @@ class TransportForegroundService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val lifecycleMutex = Mutex()
     private var currentEngine: ShareEngine? = null
     private var hotspotReceiver: BroadcastReceiver? = null
     private var guardJob: Job? = null
@@ -99,7 +103,6 @@ class TransportForegroundService : Service() {
     private var liveSettings: AppSettings = AppSettings()
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private var currentSettings: AppSettings = AppSettings()
     private val lastActivityMs = AtomicLong(System.currentTimeMillis())
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -126,137 +129,165 @@ class TransportForegroundService : Service() {
     }
 
     private fun startSharing() {
-        startForeground(NOTIFICATION_ID, buildNotification("正在启动共享服务...", "", 0, true))
+        startForeground(NOTIFICATION_ID, buildNotification("正在启动共享服务...", "", true))
 
         serviceScope.launch {
-            val settingsRepo = SettingsRepository(applicationContext)
-            val treeRepo = VirtualTreeRepository(applicationContext)
-            val settings = settingsRepo.getSnapshot()
-            val nodes = treeRepo.getNodesSnapshot()
-            liveNodes = nodes
-            liveSettings = settings
-            currentSettings = settings
+            lifecycleMutex.withLock {
+                val settingsRepo = SettingsRepository(applicationContext)
+                val treeRepo = VirtualTreeRepository(applicationContext)
+                val settings = settingsRepo.getSnapshot()
+                val nodes = treeRepo.getNodesSnapshot()
+                liveNodes = nodes
+                liveSettings = settings
 
-            // 配置页热重载：持续订阅目录树变更，防抖后自动热更新运行中的映射引擎
-            treeSyncJob?.cancel()
-            treeSyncJob = serviceScope.launch {
-                treeRepo.nodesFlow.collect { latest ->
-                    val changed = latest != liveNodes
-                    liveNodes = latest
-                    if (changed && TransportServiceController.state.value.isRunning) {
-                        treeReloadJob?.cancel()
-                        treeReloadJob = serviceScope.launch {
-                            delay(250L)
-                            AppLogger.info(TAG, "检测到配置页目录变更，正在热重载映射目录树...")
-                            currentEngine?.onConfigChanged(liveSettings, liveNodes)
+                // 配置页热重载：持续订阅目录树变更，防抖后自动热更新运行中的映射引擎
+                treeSyncJob?.cancel()
+                treeSyncJob = serviceScope.launch {
+                    treeRepo.nodesFlow.collect { latest ->
+                        val changed = latest != liveNodes
+                        liveNodes = latest
+                        if (changed && TransportServiceController.state.value.isRunning) {
+                            treeReloadJob?.cancel()
+                            treeReloadJob = serviceScope.launch {
+                                delay(250L)
+                                AppLogger.info(TAG, "检测到配置页目录变更，正在热重载映射目录树...")
+                                currentEngine?.onConfigChanged(liveSettings, liveNodes)
+                            }
                         }
                     }
                 }
-            }
-            // 全局热重载：服务运行期间监听到任意设置项变动，防抖后自动平滑重启服务
-            settingsSyncJob?.cancel()
-            settingsSyncJob = serviceScope.launch {
-                settingsRepo.settingsFlow.collect { latest ->
-                    val changed = latest != liveSettings
-                    liveSettings = latest
-                    currentSettings = latest
-                    if (changed && TransportServiceController.state.value.isRunning) {
-                        hotReloadJob?.cancel()
-                        hotReloadJob = serviceScope.launch {
-                            delay(350L)
-                            AppLogger.info(TAG, "检测到设置项变动，正在自动热重启服务...")
-                            startSharing()
+                // 全局热重载：仅当影响引擎运行的设置项变动时防抖重启，避免切换主题等无关项导致断流
+                settingsSyncJob?.cancel()
+                settingsSyncJob = serviceScope.launch {
+                    settingsRepo.settingsFlow.collect { latest ->
+                        val prev = liveSettings
+                        liveSettings = latest
+                        if (!TransportServiceController.state.value.isRunning) return@collect
+                        if (needsEngineRestart(prev, latest)) {
+                            hotReloadJob?.cancel()
+                            hotReloadJob = serviceScope.launch {
+                                delay(350L)
+                                AppLogger.info(TAG, "检测到服务相关设置变动，正在自动热重启服务...")
+                                startSharing()
+                            }
+                        } else if (prev.showNotificationActions != latest.showNotificationActions) {
+                            updateNotification(TransportServiceController.state.value)
                         }
                     }
                 }
-            }
 
-            val hotspot = HotspotMonitor.getHotspotInfo(applicationContext)
-            if (!hotspot.isEnabled || hotspot.ipAddress.isBlank()) {
-                val msg = if (!hotspot.isEnabled) "手机热点未开启，无法启动服务" else "未获取到热点 IP 地址，请确认热点状态"
-                AppLogger.warn(TAG, msg)
-                stopSharingAndSelf(msg)
-                return@launch
-            }
-
-            // 停止已有引擎并释放旧锁，再按最新设置启动
-            currentEngine?.stop()
-            currentEngine = null
-            releaseLocks()
-
-            val onClientChanged: (Int) -> Unit = { count ->
-                val cur = TransportServiceController.state.value
-                if (cur.isRunning) {
-                    val updated = cur.copy(activeClientCount = count)
-                    TransportServiceController.updateState(updated)
-                    updateNotification(updated)
+                val hotspot = HotspotMonitor.getHotspotInfo(applicationContext)
+                if (!hotspot.isEnabled || hotspot.ipAddress.isBlank()) {
+                    val msg = if (!hotspot.isEnabled) "手机热点未开启，无法启动服务" else "未获取到热点 IP 地址，请确认热点状态"
+                    AppLogger.warn(TAG, msg)
+                    stopEngineAndSelfLocked(msg)
+                    return@withLock
                 }
-            }
-            val onActivity: () -> Unit = {
+
+                // 停止已有引擎并释放旧锁，再按最新设置启动
+                runCatching { currentEngine?.stop() }
+                currentEngine = null
+                releaseLocks()
+
+                val onClientChanged: (Int) -> Unit = { count ->
+                    val cur = TransportServiceController.state.value
+                    if (cur.isRunning) {
+                        val updated = cur.copy(activeClientCount = count)
+                        TransportServiceController.updateState(updated)
+                        updateNotification(updated)
+                    }
+                }
+                val onActivity: () -> Unit = {
+                    lastActivityMs.set(System.currentTimeMillis())
+                }
+
+                val nodesProvider: () -> List<com.lff.transport.data.model.VirtualNode> = { liveNodes }
+                val settingsProvider: () -> AppSettings = { liveSettings }
+                val engine: ShareEngine = when (settings.runMode) {
+                    RunMode.NORMAL -> NormalFtpEngine(
+                        context = applicationContext,
+                        hotspot = hotspot,
+                        settingsProvider = settingsProvider,
+                        nodesProvider = nodesProvider,
+                        onClientCountChanged = onClientChanged,
+                        onActivity = onActivity
+                    )
+
+                    RunMode.ROOT -> when (settings.rootMappingMode) {
+                        RootMappingMode.MDNS -> MdnsRootEngine(
+                            context = applicationContext,
+                            hotspot = hotspot,
+                            settingsProvider = settingsProvider,
+                            nodesProvider = nodesProvider,
+                            onClientCountChanged = onClientChanged,
+                            onActivity = onActivity
+                        )
+
+                        RootMappingMode.FIXED_IP -> FixedIpRootEngine(
+                            context = applicationContext,
+                            hotspot = hotspot,
+                            settingsProvider = settingsProvider,
+                            nodesProvider = nodesProvider,
+                            onClientCountChanged = onClientChanged,
+                            onActivity = onActivity
+                        )
+                    }
+                }
+
+                val result = engine.start()
+                if (result.isFailure) {
+                    val err = result.exceptionOrNull()?.message ?: "启动服务失败"
+                    AppLogger.error(TAG, "服务启动失败: $err")
+                    stopEngineAndSelfLocked(err)
+                    return@withLock
+                }
+
+                currentEngine = engine
                 lastActivityMs.set(System.currentTimeMillis())
-            }
-
-            val nodesProvider: () -> List<com.lff.transport.data.model.VirtualNode> = { liveNodes }
-            val settingsProvider: () -> AppSettings = { liveSettings }
-            val engine: ShareEngine = when (settings.runMode) {
-                RunMode.NORMAL -> NormalFtpEngine(
-                    context = applicationContext,
-                    hotspot = hotspot,
-                    settingsProvider = settingsProvider,
-                    nodesProvider = nodesProvider,
-                    onClientCountChanged = onClientChanged,
-                    onActivity = onActivity
-                )
-
-                RunMode.ROOT -> when (settings.rootMappingMode) {
-                    RootMappingMode.MDNS -> MdnsRootEngine(
-                        context = applicationContext,
-                        hotspot = hotspot,
-                        settingsProvider = settingsProvider,
-                        nodesProvider = nodesProvider,
-                        onClientCountChanged = onClientChanged,
-                        onActivity = onActivity
-                    )
-
-                    RootMappingMode.FIXED_IP -> FixedIpRootEngine(
-                        context = applicationContext,
-                        hotspot = hotspot,
-                        settingsProvider = settingsProvider,
-                        nodesProvider = nodesProvider,
-                        onClientCountChanged = onClientChanged,
-                        onActivity = onActivity
-                    )
+                if (settings.keepAliveOnScreenOff) {
+                    acquireLocks()
                 }
+
+                val runningState = ServiceRuntimeState(
+                    isRunning = true,
+                    mappingAddress = engine.mappingAddress,
+                    activePort = engine.activePort,
+                    activeClientCount = 0,
+                    statusMessage = ""
+                )
+                TransportServiceController.updateState(runningState)
+                updateNotification(runningState)
+                AppLogger.info(TAG, "服务运行中: ${engine.mappingAddress}")
+
+                startGuards(settings)
             }
-
-            val result = engine.start()
-            if (result.isFailure) {
-                val err = result.exceptionOrNull()?.message ?: "启动服务失败"
-                AppLogger.error(TAG, "服务启动失败: $err")
-                stopSharingAndSelf(err)
-                return@launch
-            }
-
-            currentEngine = engine
-            lastActivityMs.set(System.currentTimeMillis())
-            if (settings.keepAliveOnScreenOff) {
-                acquireLocks()
-            }
-
-            val runningState = ServiceRuntimeState(
-                isRunning = true,
-                mappingAddress = engine.mappingAddress,
-                activePort = engine.activePort,
-                activeClientCount = 0,
-                statusMessage = ""
-            )
-            TransportServiceController.updateState(runningState)
-            updateNotification(runningState)
-            AppLogger.info(TAG, "服务运行中: ${engine.mappingAddress}")
-
-            startGuards(settings)
         }
     }
+
+    /**
+     * 判断两次设置变更是否需要重启底层映射引擎（排除主题、日志路径、选择器偏好等 UI 配置）
+     */
+    private fun needsEngineRestart(old: AppSettings, new: AppSettings): Boolean =
+        old.runMode != new.runMode ||
+            old.rootMappingMode != new.rootMappingMode ||
+            old.ftpPort != new.ftpPort ||
+            old.readOnly != new.readOnly ||
+            old.allowAnonymous != new.allowAnonymous ||
+            old.username != new.username ||
+            old.password != new.password ||
+            old.filenameEncoding != new.filenameEncoding ||
+            old.keepAliveOnScreenOff != new.keepAliveOnScreenOff ||
+            old.idleTimeoutMinutes != new.idleTimeoutMinutes ||
+            old.allowAllPartitions != new.allowAllPartitions ||
+            old.smbShareName != new.smbShareName ||
+            old.smbForwardPort445 != new.smbForwardPort445 ||
+            old.mdnsHostName != new.mdnsHostName ||
+            old.mdnsPort != new.mdnsPort ||
+            old.mdnsProtocol != new.mdnsProtocol ||
+            old.fixedIpAddress != new.fixedIpAddress ||
+            old.fixedIpPort != new.fixedIpPort ||
+            old.fixedIpForwardPort21 != new.fixedIpForwardPort21 ||
+            old.fixedIpProtocol != new.fixedIpProtocol
 
     private fun startGuards(settings: AppSettings) {
         unregisterHotspotReceiver()
@@ -294,6 +325,14 @@ class TransportForegroundService : Service() {
     }
 
     private fun stopSharingAndSelf(reason: String) {
+        serviceScope.launch {
+            lifecycleMutex.withLock {
+                stopEngineAndSelfLocked(reason)
+            }
+        }
+    }
+
+    private suspend fun stopEngineAndSelfLocked(reason: String) {
         guardJob?.cancel()
         guardJob = null
         treeSyncJob?.cancel()
@@ -307,27 +346,25 @@ class TransportForegroundService : Service() {
         unregisterHotspotReceiver()
         releaseLocks()
 
-        serviceScope.launch {
-            val engine = currentEngine
-            currentEngine = null
-            runCatching { engine?.stop() }
-            TransportServiceController.updateState(
-                ServiceRuntimeState(
-                    isRunning = false,
-                    mappingAddress = "",
-                    activePort = 0,
-                    activeClientCount = 0,
-                    statusMessage = reason
-                )
+        val engine = currentEngine
+        currentEngine = null
+        runCatching { engine?.stop() }
+        TransportServiceController.updateState(
+            ServiceRuntimeState(
+                isRunning = false,
+                mappingAddress = "",
+                activePort = 0,
+                activeClientCount = 0,
+                statusMessage = reason
             )
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun unregisterHotspotReceiver() {
         hotspotReceiver?.let {
-            runCatching { unregisterReceiver(it) }
+            runCatching { applicationContext.unregisterReceiver(it) }
         }
         hotspotReceiver = null
     }
@@ -335,13 +372,10 @@ class TransportForegroundService : Service() {
     private fun acquireLocks() {
         runCatching {
             val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                @Suppress("DEPRECATION")
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
-            }
-            wifiLock = wifiManager.createWifiLock(mode, "Transport:WifiLock").apply {
+            wifiLock = wifiManager.createWifiLock(
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                "Transport:WifiLock"
+            ).apply {
                 setReferenceCounted(false)
                 acquire()
             }
@@ -373,14 +407,13 @@ class TransportForegroundService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(
             NOTIFICATION_ID,
-            buildNotification(title, state.mappingAddress, state.activeClientCount, currentSettings.showNotificationActions)
+            buildNotification(title, state.mappingAddress, liveSettings.showNotificationActions)
         )
     }
 
     private fun buildNotification(
         title: String,
         address: String,
-        clients: Int,
         showActions: Boolean
     ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
@@ -443,8 +476,22 @@ class TransportForegroundService : Service() {
 
     override fun onDestroy() {
         guardJob?.cancel()
+        treeSyncJob?.cancel()
+        treeReloadJob?.cancel()
+        settingsSyncJob?.cancel()
+        hotReloadJob?.cancel()
         unregisterHotspotReceiver()
         releaseLocks()
+        val engine = currentEngine
+        currentEngine = null
+        if (engine != null) {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching { engine.stop() }
+            }
+        }
+        if (TransportServiceController.state.value.isRunning) {
+            TransportServiceController.updateState(ServiceRuntimeState(isRunning = false))
+        }
         serviceScope.cancel()
         super.onDestroy()
     }

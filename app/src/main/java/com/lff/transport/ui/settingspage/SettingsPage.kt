@@ -165,10 +165,6 @@ fun SettingsPage(
     var alertTitle by remember { mutableStateOf<String?>(null) }
     var alertMessage by remember { mutableStateOf("") }
 
-    LaunchedEffect(settings.runMode) {
-        selectedRunMode = settings.runMode
-    }
-
     // 日志保存目录选择器
     val logDirPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -632,7 +628,7 @@ fun SettingsPage(
                         checked = settings.allowAnonymous,
                         onCheckedChange = { enabled ->
                             scope.launch {
-                                settingsRepository.updateAuth(enabled, usernameText, passwordText)
+                                settingsRepository.updateAuth(enabled, settings.username, settings.password)
                             }
                         }
                     )

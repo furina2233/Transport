@@ -49,6 +49,7 @@ class FtpShareServer(
     private var scope: CoroutineScope? = null
     private var acceptJob: Job? = null
     private val clientCount = AtomicInteger(0)
+    private val activeClientSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
 
     fun start() {
         val socket = ServerSocket().apply {
@@ -63,6 +64,7 @@ class FtpShareServer(
         acceptJob = serverScope.launch {
             while (isActive && !socket.isClosed) {
                 val client = runCatching { socket.accept() }.getOrNull() ?: break
+                activeClientSockets.add(client)
                 onActivity()
                 val count = clientCount.incrementAndGet()
                 onClientCountChanged(count)
@@ -72,6 +74,7 @@ class FtpShareServer(
                     } catch (e: Exception) {
                         AppLogger.warn(TAG, "客户端连接结束 (${client.inetAddress?.hostAddress}): ${e.message}")
                     } finally {
+                        activeClientSockets.remove(client)
                         runCatching { client.close() }
                         val left = clientCount.decrementAndGet().coerceAtLeast(0)
                         onClientCountChanged(left)
@@ -84,6 +87,8 @@ class FtpShareServer(
     fun stop() {
         runCatching { serverSocket?.close() }
         serverSocket = null
+        activeClientSockets.forEach { runCatching { it.close() } }
+        activeClientSockets.clear()
         acceptJob?.cancel()
         scope?.cancel()
         scope = null
@@ -134,7 +139,12 @@ class FtpShareServer(
             }
             activeTarget?.let { target ->
                 activeTarget = null
-                return runCatching { Socket(target.address, target.port) }.getOrNull()
+                return runCatching {
+                    Socket().apply {
+                        soTimeout = 30_000
+                        connect(target, 15_000)
+                    }
+                }.getOrNull()
             }
             return null
         }
@@ -256,6 +266,7 @@ class FtpShareServer(
                                 if (ipParts.size == 4) {
                                     send("227 Entering Passive Mode (${ipParts[0]},${ipParts[1]},${ipParts[2]},${ipParts[3]},${p / 256},${p % 256})")
                                 } else {
+                                    closeDataSockets()
                                     send("425 Cannot enter passive mode")
                                 }
                             }
@@ -272,9 +283,13 @@ class FtpShareServer(
                                 val parts = arg.split(",")
                                 if (parts.size == 6) {
                                     val host = "${parts[0]}.${parts[1]}.${parts[2]}.${parts[3]}"
-                                    val p = (parts[4].toIntOrNull() ?: 0) * 256 + (parts[5].toIntOrNull() ?: 0)
-                                    activeTarget = InetSocketAddress(host, p)
-                                    send("200 PORT command successful")
+                                    val p = (parts[4].toIntOrNull() ?: -1) * 256 + (parts[5].toIntOrNull() ?: -1)
+                                    if (p in 1..65535 && host == remoteIp) {
+                                        activeTarget = InetSocketAddress(host, p)
+                                        send("200 PORT command successful")
+                                    } else {
+                                        send("504 PORT target rejected")
+                                    }
                                 } else {
                                     send("501 Syntax error in PORT")
                                 }

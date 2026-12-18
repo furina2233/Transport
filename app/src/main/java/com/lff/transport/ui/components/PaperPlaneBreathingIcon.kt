@@ -26,16 +26,22 @@ fun PaperPlaneBreathingIcon(
     isAnimating: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "flat_breathing_ring")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "inward_ring_phase"
-    )
+    // 仅在服务运行中启动无限帧动画，静止态避免无谓重组耗电
+    val phase = if (isAnimating) {
+        val transition = rememberInfiniteTransition(label = "flat_breathing_ring")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "inward_ring_phase"
+        )
+        animated
+    } else {
+        0f
+    }
 
     val dotColor = Color(0xFF79B4E2)
     val planeLight = Color(0xFF8CC1EA)

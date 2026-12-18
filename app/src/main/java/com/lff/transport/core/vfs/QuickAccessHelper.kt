@@ -141,7 +141,14 @@ object QuickAccessHelper {
             }
         }.getOrNull()
         if (!queried.isNullOrBlank()) {
-            return queried.replace('/', '_').replace('\\', '_')
+            val sanitized = queried
+                .replace('/', '_')
+                .replace('\\', '_')
+                .replace("\u0000", "")
+                .trim()
+            if (sanitized.isNotEmpty() && sanitized != "." && sanitized != "..") {
+                return sanitized
+            }
         }
         val mime = context.contentResolver.getType(uri)
         val ext = mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }

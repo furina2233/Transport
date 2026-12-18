@@ -31,12 +31,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -46,7 +46,7 @@ import com.lff.transport.core.root.RootShellHelper
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -87,7 +87,7 @@ fun BuiltInDirectoryPickerDialog(
     var currentPath by remember(defaultStorageRoot) { mutableStateOf(defaultStorageRoot) }
     var subDirs by remember { mutableStateOf<List<String>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
-    var reloadTick by remember { mutableStateOf(0) }
+    var reloadTick by remember { mutableIntStateOf(0) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val canGoUp = currentPath != rootBoundary
@@ -119,16 +119,21 @@ fun BuiltInDirectoryPickerDialog(
             if (targetDir.canRead()) {
                 val mask = FileObserver.CREATE or FileObserver.DELETE or
                     FileObserver.MOVED_FROM or FileObserver.MOVED_TO
+                val changeChannel = Channel<Unit>(Channel.CONFLATED)
                 val observer = object : FileObserver(targetDir, mask) {
                     override fun onEvent(event: Int, path: String?) {
-                        reloadTick += 1
+                        changeChannel.trySend(Unit)
                     }
                 }
                 observer.startWatching()
                 try {
-                    awaitCancellation()
+                    for (signal in changeChannel) {
+                        delay(200L)
+                        reloadTick += 1
+                    }
                 } finally {
                     observer.stopWatching()
+                    changeChannel.close()
                 }
             } else if (allowAllPartitions) {
                 while (isActive) {
