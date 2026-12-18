@@ -25,7 +25,6 @@ import com.lff.transport.core.server.FixedIpRootEngine
 import com.lff.transport.core.server.MdnsRootEngine
 import com.lff.transport.core.server.NormalFtpEngine
 import com.lff.transport.core.server.ShareEngine
-import com.lff.transport.core.server.SmbRootEngine
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.RootMappingMode
 import com.lff.transport.data.model.RunMode
@@ -206,28 +205,10 @@ class TransportForegroundService : Service() {
                     settingsProvider = settingsProvider,
                     nodesProvider = nodesProvider,
                     onClientCountChanged = onClientChanged,
-                    onActivity = onActivity,
-                    allowShizukuAccess = false
-                )
-
-                RunMode.SHIZUKU -> NormalFtpEngine(
-                    context = applicationContext,
-                    hotspot = hotspot,
-                    settingsProvider = settingsProvider,
-                    nodesProvider = nodesProvider,
-                    onClientCountChanged = onClientChanged,
-                    onActivity = onActivity,
-                    allowShizukuAccess = true
+                    onActivity = onActivity
                 )
 
                 RunMode.ROOT -> when (settings.rootMappingMode) {
-                    RootMappingMode.SMB -> SmbRootEngine(
-                        context = applicationContext,
-                        hotspot = hotspot,
-                        settingsProvider = settingsProvider,
-                        nodesProvider = nodesProvider
-                    )
-
                     RootMappingMode.MDNS -> MdnsRootEngine(
                         context = applicationContext,
                         hotspot = hotspot,

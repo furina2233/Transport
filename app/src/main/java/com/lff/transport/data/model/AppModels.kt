@@ -7,7 +7,6 @@ import kotlinx.serialization.Serializable
  */
 enum class RunMode {
     NORMAL,
-    SHIZUKU,
     ROOT
 }
 
@@ -15,7 +14,6 @@ enum class RunMode {
  * ROOT 模式下的映射方式
  */
 enum class RootMappingMode {
-    SMB,
     MDNS,
     FIXED_IP
 }
@@ -65,7 +63,7 @@ enum class IdleTimeoutOption(val minutes: Int, val label: String) {
  */
 data class AppSettings(
     val runMode: RunMode = RunMode.NORMAL,
-    val rootMappingMode: RootMappingMode = RootMappingMode.SMB,
+    val rootMappingMode: RootMappingMode = RootMappingMode.FIXED_IP,
     // 常规模式自定义 FTP 端口
     val ftpPort: Int = 2121,
     // 传输与安全设置

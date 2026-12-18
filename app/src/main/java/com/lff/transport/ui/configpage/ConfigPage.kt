@@ -95,7 +95,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.lff.transport.core.hotspot.HotspotMonitor
 import com.lff.transport.core.power.BatteryOptimizationHelper
-import com.lff.transport.core.shizuku.ShizukuHelper
 import com.lff.transport.core.vfs.AppStorageHelper
 import com.lff.transport.core.vfs.ClipboardCopyItem
 import com.lff.transport.core.vfs.ClipboardFileHelper
@@ -283,17 +282,7 @@ fun ConfigPage(
                         }
                     }
                     ?.toList()
-                if (direct != null) {
-                    direct
-                } else if (mount != null && settings.runMode == RunMode.SHIZUKU) {
-                    ShizukuHelper.ensureBound(context)
-                    ShizukuHelper.listEntriesSync(dir.absolutePath)
-                        ?.sortedWith(compareBy<com.lff.transport.core.shizuku.ShizukuEntryMeta> { !it.isDirectory }.thenBy { it.name.lowercase() })
-                        ?.map { ConfigListEntry.RealItem(File(dir, it.name), mount.type) }
-                        ?: emptyList()
-                } else {
-                    emptyList()
-                }
+                direct ?: emptyList()
             }
             realEntries = latest
             virtualStoredEntries = emptyList()
@@ -553,11 +542,21 @@ fun ConfigPage(
                 }
             }
             val port = when (settings.runMode) {
-                RunMode.NORMAL, RunMode.SHIZUKU -> settings.ftpPort
+                RunMode.NORMAL -> settings.ftpPort
                 RunMode.ROOT -> when (settings.rootMappingMode) {
-                    RootMappingMode.SMB -> if (settings.smbForwardPort445) 445 else 4450
-                    RootMappingMode.MDNS -> settings.mdnsPort
-                    RootMappingMode.FIXED_IP -> if (settings.fixedIpForwardPort21) 21 else settings.fixedIpPort
+                    RootMappingMode.MDNS -> if (settings.mdnsProtocol == com.lff.transport.data.model.RootTransportProtocol.SMB) {
+                        if (settings.smbForwardPort445) 445 else 4450
+                    } else {
+                        settings.mdnsPort
+                    }
+
+                    RootMappingMode.FIXED_IP -> if (settings.fixedIpProtocol == com.lff.transport.data.model.RootTransportProtocol.SMB) {
+                        if (settings.smbForwardPort445) 445 else 4450
+                    } else if (settings.fixedIpForwardPort21) {
+                        21
+                    } else {
+                        settings.fixedIpPort
+                    }
                 }
             }
             "$ip:$port"
@@ -620,7 +619,6 @@ fun ConfigPage(
                                             showAddMenu = false
                                             val canUseBuiltIn = !settings.useSystemPicker &&
                                                 (BatteryOptimizationHelper.hasAllFilesAccess() ||
-                                                    settings.runMode == RunMode.SHIZUKU ||
                                                     (settings.runMode == RunMode.ROOT && settings.allowAllPartitions))
                                             if (canUseBuiltIn) {
                                                 pickerMode = DirectoryPickerMode.MAP_FOLDERS
@@ -1081,7 +1079,6 @@ fun ConfigPage(
         BuiltInDirectoryPickerDialog(
             mode = mode,
             allowAllPartitions = allowAll,
-            allowShizuku = settings.runMode == RunMode.SHIZUKU,
             onDismiss = { pickerMode = null },
             onConfirmPaths = { chosenPaths ->
                 val currentSelection = selectedEntries.toList()

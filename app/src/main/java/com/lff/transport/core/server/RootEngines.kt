@@ -30,7 +30,7 @@ interface ShareEngine {
 }
 
 /**
- * 常规模式 / Shizuku 模式：FTP 映射引擎
+ * 常规模式：FTP 映射引擎
  */
 class NormalFtpEngine(
     private val context: Context,
@@ -38,8 +38,7 @@ class NormalFtpEngine(
     private val settingsProvider: () -> AppSettings,
     private val nodesProvider: () -> List<VirtualNode>,
     private val onClientCountChanged: (Int) -> Unit,
-    private val onActivity: () -> Unit,
-    private val allowShizukuAccess: Boolean = false
+    private val onActivity: () -> Unit
 ) : ShareEngine {
 
     private var server: FtpShareServer? = null
@@ -50,18 +49,11 @@ class NormalFtpEngine(
 
     override suspend fun start(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            if (allowShizukuAccess) {
-                val bound = com.lff.transport.core.shizuku.ShizukuHelper.ensureBound(context)
-                if (bound == null) {
-                    error("无法连接 Shizuku 服务，请确认 Shizuku 正在运行且已授权")
-                }
-            }
             val vfs = VirtualFileSystem(
                 context = context,
                 nodesProvider = nodesProvider,
                 settingsProvider = settingsProvider,
-                allowRootRead = false,
-                allowShizukuAccess = allowShizukuAccess
+                allowRootRead = false
             )
             val ftp = FtpShareServer(
                 bindIp = hotspot.ipAddress,
@@ -111,7 +103,8 @@ class MdnsRootEngine(
     private val useSmb = initialSettings.mdnsProtocol == RootTransportProtocol.SMB
     private val shareName = initialSettings.smbShareName.trim().ifBlank { "Transport" }
 
-    override val activePort: Int = if (useSmb) 445 else initialSettings.mdnsPort
+    private val smbPort = if (initialSettings.smbForwardPort445) 445 else 4450
+    override val activePort: Int = if (useSmb) smbPort else initialSettings.mdnsPort
     override val mappingAddress: String = if (useSmb) {
         "\\\\$cleanHost.local\\$shareName"
     } else {
@@ -171,7 +164,7 @@ class MdnsRootEngine(
             val addr = InetAddress.getByName(hotspot.ipAddress)
             val mdns = JmDNS.create(addr, cleanHost)
             val serviceType = if (useSmb) "_smb._tcp.local." else "_ftp._tcp.local."
-            val servicePort = if (useSmb) 445 else initialSettings.mdnsPort
+            val servicePort = if (useSmb) smbPort else initialSettings.mdnsPort
             val serviceInfo = ServiceInfo.create(
                 serviceType,
                 cleanHost,
@@ -241,7 +234,8 @@ class FixedIpRootEngine(
     private val useSmb = initialSettings.fixedIpProtocol == RootTransportProtocol.SMB
     private val shareName = initialSettings.smbShareName.trim().ifBlank { "Transport" }
 
-    override val activePort: Int = if (useSmb) 445 else initialSettings.fixedIpPort
+    private val smbPort = if (initialSettings.smbForwardPort445) 445 else 4450
+    override val activePort: Int = if (useSmb) smbPort else initialSettings.fixedIpPort
     override val mappingAddress: String
         get() = when {
             useSmb -> "\\\\$targetIp\\$shareName"

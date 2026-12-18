@@ -6,7 +6,6 @@ import android.os.Environment
 import androidx.documentfile.provider.DocumentFile
 import com.lff.transport.core.log.AppLogger
 import com.lff.transport.core.root.RootShellHelper
-import com.lff.transport.core.shizuku.ShizukuHelper
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
@@ -38,8 +37,7 @@ class VirtualFileSystem(
     private val context: Context,
     private val nodesProvider: () -> List<VirtualNode>,
     private val settingsProvider: () -> AppSettings,
-    private val allowRootRead: Boolean,
-    private val allowShizukuAccess: Boolean = false
+    private val allowRootRead: Boolean
 ) {
     companion object {
         private const val TAG = "VirtualFS"
@@ -220,10 +218,6 @@ class VirtualFileSystem(
             return stream
         }
 
-        if (allowShizukuAccess && realFile != null) {
-            ShizukuHelper.openInputStreamSync(realFile.absolutePath, offset)?.let { return it }
-        }
-
         if (allowRootRead && realFile != null) {
             // ROOT 全分区读取兜底
             val escaped = RootShellHelper.escapeSingleQuotes(realFile.absolutePath)
@@ -265,10 +259,6 @@ class VirtualFileSystem(
             if (directStream != null) return directStream
         }
 
-        if (allowShizukuAccess && realFile != null) {
-            ShizukuHelper.openOutputStreamSync(realFile.absolutePath, append)?.let { return it }
-        }
-
         val parentTarget = target.copy(
             relativeSegments = target.relativeSegments.dropLast(1),
             virtualPath = norm.substringBeforeLast('/').ifEmpty { "/" }
@@ -300,10 +290,6 @@ class VirtualFileSystem(
             if (ok) return true
         }
 
-        if (allowShizukuAccess && realFile != null) {
-            if (ShizukuHelper.mkdirsSync(realFile.absolutePath)) return true
-        }
-
         val parentTarget = target.copy(
             relativeSegments = target.relativeSegments.dropLast(1),
             virtualPath = norm.substringBeforeLast('/').ifEmpty { "/" }
@@ -327,9 +313,6 @@ class VirtualFileSystem(
         if (realFile != null && realFile.exists()) {
             val deleted = runCatching { realFile.deleteRecursively() }.getOrDefault(false)
             if (deleted) return true
-        }
-        if (allowShizukuAccess && realFile != null) {
-            if (ShizukuHelper.deleteSync(realFile.absolutePath)) return true
         }
         val docFile = resolveDocumentFile(target) ?: return false
         return docFile.delete()
@@ -358,9 +341,6 @@ class VirtualFileSystem(
         if (fromReal != null && toReal != null && fromReal.exists()) {
             val renamed = runCatching { fromReal.renameTo(toReal) }.getOrDefault(false)
             if (renamed) return true
-        }
-        if (allowShizukuAccess && fromReal != null && toReal != null) {
-            if (ShizukuHelper.renameSync(fromReal.absolutePath, toReal.absolutePath)) return true
         }
         if (fromTarget.mountNode.id == toTarget.mountNode.id &&
             fromTarget.relativeSegments.dropLast(1) == toTarget.relativeSegments.dropLast(1)
@@ -445,21 +425,6 @@ class VirtualFileSystem(
             )
         }
 
-        if (allowShizukuAccess && realFile != null) {
-            val meta = ShizukuHelper.statEntrySync(realFile.absolutePath)
-            if (meta != null) {
-                val name = target.relativeSegments.lastOrNull() ?: target.mountNode.name
-                return VfsEntry(
-                    name = name,
-                    virtualPath = target.virtualPath,
-                    isDirectory = meta.isDirectory,
-                    size = if (meta.isDirectory) 0L else meta.size,
-                    lastModified = meta.lastModified,
-                    isWritable = isMountWritable(target.mountNode) && meta.canWrite
-                )
-            }
-        }
-
         if (allowRootRead && realFile != null) {
             val escaped = RootShellHelper.escapeSingleQuotes(realFile.absolutePath)
             val res = Shell.cmd("stat -c '%F|%s|%Y' '$escaped' 2>/dev/null").exec()
@@ -518,24 +483,6 @@ class VirtualFileSystem(
                     )
                 }
                 .sortedWith(compareBy<VfsEntry> { !it.isDirectory }.thenBy { it.name.lowercase() })
-        }
-
-        if (allowShizukuAccess && realFile != null) {
-            val entries = ShizukuHelper.listEntriesSync(realFile.absolutePath)
-            if (entries != null) {
-                return entries
-                    .sortedWith(compareBy<com.lff.transport.core.shizuku.ShizukuEntryMeta> { !it.isDirectory }.thenBy { it.name.lowercase() })
-                    .map { child ->
-                        VfsEntry(
-                            name = child.name,
-                            virtualPath = "${target.virtualPath.trimEnd('/')}/${child.name}",
-                            isDirectory = child.isDirectory,
-                            size = if (child.isDirectory) 0L else child.size,
-                            lastModified = child.lastModified,
-                            isWritable = isMountWritable(target.mountNode) && child.canWrite
-                        )
-                    }
-            }
         }
 
         if (allowRootRead && realFile != null) {

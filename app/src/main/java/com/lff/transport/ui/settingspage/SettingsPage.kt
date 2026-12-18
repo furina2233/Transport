@@ -64,7 +64,6 @@ import com.lff.transport.BuildConfig
 import com.lff.transport.core.log.PortChecker
 import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.root.RootShellHelper
-import com.lff.transport.core.shizuku.ShizukuHelper
 import com.lff.transport.core.vfs.PathResolver
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
@@ -104,12 +103,6 @@ fun SettingsPage(
     var hasAllFilesAccess by remember {
         mutableStateOf(BatteryOptimizationHelper.hasAllFilesAccess())
     }
-    var isShizukuAvailable by remember {
-        mutableStateOf(ShizukuHelper.isServiceAvailable())
-    }
-    var hasShizukuPermission by remember {
-        mutableStateOf(ShizukuHelper.hasPermission())
-    }
     var isRootGranted by remember {
         mutableStateOf(RootShellHelper.isRootGrantedCached())
     }
@@ -117,8 +110,6 @@ fun SettingsPage(
     fun refreshRuntimeChecks() {
         isIgnoringBattery = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
         hasAllFilesAccess = BatteryOptimizationHelper.hasAllFilesAccess()
-        isShizukuAvailable = ShizukuHelper.isServiceAvailable()
-        hasShizukuPermission = ShizukuHelper.hasPermission()
         if (RootShellHelper.isRootGrantedCached()) {
             isRootGranted = true
         }
@@ -192,28 +183,21 @@ fun SettingsPage(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // 1. 运行模式卡片（常规 | Shizuku | ROOT）
+            // 1. 运行模式卡片（常规 | ROOT）
             item {
                 SettingsSection(title = "运行模式") {
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         SegmentedButton(
                             selected = selectedRunMode == RunMode.NORMAL,
                             onClick = { selectedRunMode = RunMode.NORMAL },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
                         ) {
                             Text("常规")
                         }
                         SegmentedButton(
-                            selected = selectedRunMode == RunMode.SHIZUKU,
-                            onClick = { selectedRunMode = RunMode.SHIZUKU },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
-                        ) {
-                            Text("Shizuku")
-                        }
-                        SegmentedButton(
                             selected = selectedRunMode == RunMode.ROOT,
                             onClick = { selectedRunMode = RunMode.ROOT },
-                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
                         ) {
                             Text("ROOT")
                         }
@@ -226,11 +210,8 @@ fun SettingsPage(
                             RunMode.NORMAL ->
                                 "通过 FTP 协议映射共享目录，无需 ROOT 权限，可在 Windows 文件资源管理器中直接输入地址访问。"
 
-                            RunMode.SHIZUKU ->
-                                "借助 Shizuku（无需 ROOT）获取 ADB 级权限，可浏览并映射 Android/data 与 Android/obb 受限目录，并自动配置省电无限制白名单，通过 FTP 协议共享。"
-
                             RunMode.ROOT ->
-                                "需要获取 ROOT 权限，支持 SMB、mDNS（.local）或固定 IP 地址映射，并可开启全分区目录映射。"
+                                "需要获取 ROOT 权限，支持 mDNS（.local）或固定 IP 地址映射（可选 SMB 或 FTP 协议），并可开启全分区目录映射。"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -277,36 +258,6 @@ fun SettingsPage(
                         }
                     )
 
-                    if (selectedRunMode == RunMode.SHIZUKU) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        PermissionCheckRow(
-                            title = "Shizuku 授权",
-                            subtitle = when {
-                                hasShizukuPermission -> "当前状态：已授权（可访问受限目录）"
-                                isShizukuAvailable -> "当前状态：Shizuku 服务运行中，尚未授予本应用权限"
-                                else -> "当前状态：未检测到运行中的 Shizuku 服务"
-                            },
-                            buttonText = "授权",
-                            buttonEnabled = !hasShizukuPermission,
-                            onButtonClick = {
-                                scope.launch {
-                                    ShizukuHelper.requestPermission()
-                                        .onSuccess {
-                                            refreshRuntimeChecks()
-                                            ShizukuHelper.applySystemExemptions(context)
-                                            refreshRuntimeChecks()
-                                            Toast.makeText(context, "已获得 Shizuku 授权", Toast.LENGTH_SHORT).show()
-                                        }
-                                        .onFailure { err ->
-                                            refreshRuntimeChecks()
-                                            alertTitle = "Shizuku 授权指引"
-                                            alertMessage = err.message ?: "请先安装并启动 Shizuku，再点击授权。"
-                                        }
-                                }
-                            }
-                        )
-                    }
-
                     if (selectedRunMode == RunMode.ROOT) {
                         Spacer(modifier = Modifier.height(10.dp))
                         PermissionCheckRow(
@@ -346,7 +297,6 @@ fun SettingsPage(
                                     settingsRepository.updateRunMode(selectedRunMode)
                                     val modeLabel = when (selectedRunMode) {
                                         RunMode.NORMAL -> "常规模式"
-                                        RunMode.SHIZUKU -> "Shizuku 模式"
                                         RunMode.ROOT -> "ROOT 模式"
                                     }
                                     Toast.makeText(context, "已应用$modeLabel", Toast.LENGTH_SHORT).show()
@@ -359,12 +309,11 @@ fun SettingsPage(
                 }
             }
 
-            // 2. 映射方式卡片（仅 ROOT 模式显示）
+            // 2. 映射方式卡片（仅 ROOT 模式显示，支持 mDNS 与固定 IP，SMB 设置项并入两种方式的 SMB 协议中）
             if (settings.runMode == RunMode.ROOT) {
                 item {
                     SettingsSection(title = "映射方式") {
                         val options = listOf(
-                            RootMappingMode.SMB to "SMB",
                             RootMappingMode.MDNS to "mDNS",
                             RootMappingMode.FIXED_IP to "固定IP"
                         )
@@ -384,9 +333,6 @@ fun SettingsPage(
 
                         // 简要说明当前所选映射方式的后台耗电速度与文件传输效率
                         val mappingSummary = when (selectedRootMapping) {
-                            RootMappingMode.SMB ->
-                                "后台耗电：较低（原生服务空载占用低，含少量会话保活）；传输效率：极高（绕过 FUSE 直读底层存储，支持直接打开与编辑文件）。"
-
                             RootMappingMode.MDNS -> if (mdnsProtocol == RootTransportProtocol.SMB) {
                                 "后台耗电：较高（需长期持有组播锁响应 .local 解析，无线模块唤醒更频繁）；传输效率：极高（SMB 协议支持直接打开与编辑文件）。"
                             } else {
@@ -407,23 +353,6 @@ fun SettingsPage(
                         Spacer(modifier = Modifier.height(12.dp))
 
                         when (selectedRootMapping) {
-                            RootMappingMode.SMB -> {
-                                OutlinedTextField(
-                                    value = smbShareName,
-                                    onValueChange = { smbShareName = it },
-                                    label = { Text("SMB 共享名称") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                SwitchRow(
-                                    title = "启用 445 端口转发",
-                                    subtitle = "开启后 Windows 资源管理器可直接通过 \\\\IP\\共享名 访问",
-                                    checked = smbForward445,
-                                    onCheckedChange = { smbForward445 = it }
-                                )
-                            }
-
                             RootMappingMode.MDNS -> {
                                 Text(
                                     text = "传输协议",
@@ -453,7 +382,23 @@ fun SettingsPage(
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                if (mdnsProtocol == RootTransportProtocol.FTP) {
+                                if (mdnsProtocol == RootTransportProtocol.SMB) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = smbShareName,
+                                        onValueChange = { smbShareName = it },
+                                        label = { Text("SMB 共享名称") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    SwitchRow(
+                                        title = "启用 445 端口转发",
+                                        subtitle = "开启后 Windows 资源管理器可直接通过 \\\\主机名.local\\共享名 访问",
+                                        checked = smbForward445,
+                                        onCheckedChange = { smbForward445 = it }
+                                    )
+                                } else {
                                     Spacer(modifier = Modifier.height(10.dp))
                                     OutlinedTextField(
                                         value = mdnsPortText,
@@ -495,7 +440,23 @@ fun SettingsPage(
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                if (fixedIpProtocol == RootTransportProtocol.FTP) {
+                                if (fixedIpProtocol == RootTransportProtocol.SMB) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = smbShareName,
+                                        onValueChange = { smbShareName = it },
+                                        label = { Text("SMB 共享名称") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    SwitchRow(
+                                        title = "启用 445 端口转发",
+                                        subtitle = "开启后 Windows 资源管理器可直接通过 \\\\固定IP\\共享名 访问",
+                                        checked = smbForward445,
+                                        onCheckedChange = { smbForward445 = it }
+                                    )
+                                } else {
                                     Spacer(modifier = Modifier.height(10.dp))
                                     OutlinedTextField(
                                         value = fixedIpPortText,
@@ -520,22 +481,26 @@ fun SettingsPage(
 
                         val hasRootMappingChanges = selectedRootMapping != settings.rootMappingMode ||
                             when (selectedRootMapping) {
-                                RootMappingMode.SMB ->
-                                    smbShareName.trim() != settings.smbShareName ||
-                                        smbForward445 != settings.smbForwardPort445
-
                                 RootMappingMode.MDNS ->
                                     mdnsProtocol != settings.mdnsProtocol ||
                                         mdnsHostName.trim() != settings.mdnsHostName ||
-                                        (mdnsProtocol == RootTransportProtocol.FTP &&
-                                            mdnsPortText.toIntOrNull() != settings.mdnsPort)
+                                        if (mdnsProtocol == RootTransportProtocol.SMB) {
+                                            smbShareName.trim() != settings.smbShareName ||
+                                                smbForward445 != settings.smbForwardPort445
+                                        } else {
+                                            mdnsPortText.toIntOrNull() != settings.mdnsPort
+                                        }
 
                                 RootMappingMode.FIXED_IP ->
                                     fixedIpProtocol != settings.fixedIpProtocol ||
                                         fixedIpText.trim() != settings.fixedIpAddress ||
-                                        (fixedIpProtocol == RootTransportProtocol.FTP &&
-                                            (fixedIpPortText.toIntOrNull() != settings.fixedIpPort ||
-                                                fixedIpForward21 != settings.fixedIpForwardPort21))
+                                        if (fixedIpProtocol == RootTransportProtocol.SMB) {
+                                            smbShareName.trim() != settings.smbShareName ||
+                                                smbForward445 != settings.smbForwardPort445
+                                        } else {
+                                            fixedIpPortText.toIntOrNull() != settings.fixedIpPort ||
+                                                fixedIpForward21 != settings.fixedIpForwardPort21
+                                        }
                             }
 
                         Row(
@@ -586,8 +551,8 @@ fun SettingsPage(
                 }
             }
 
-            // 3. 自定义端口卡片（常规与 Shizuku 模式）
-            if (settings.runMode == RunMode.NORMAL || settings.runMode == RunMode.SHIZUKU) {
+            // 3. 自定义端口卡片（仅常规模式）
+            if (settings.runMode == RunMode.NORMAL) {
                 item {
                     SettingsSection(title = "自定义端口") {
                         OutlinedTextField(

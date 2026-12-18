@@ -59,7 +59,7 @@ class SettingsRepository(private val context: Context) {
             runMode = runMode,
             rootMappingMode = prefs[Keys.ROOT_MAPPING_MODE]?.let {
                 runCatching { RootMappingMode.valueOf(it) }.getOrNull()
-            } ?: RootMappingMode.SMB,
+            } ?: RootMappingMode.FIXED_IP,
             ftpPort = prefs[Keys.FTP_PORT] ?: 2121,
             readOnly = prefs[Keys.READ_ONLY] ?: true,
             allowAnonymous = prefs[Keys.ALLOW_ANONYMOUS] ?: true,
