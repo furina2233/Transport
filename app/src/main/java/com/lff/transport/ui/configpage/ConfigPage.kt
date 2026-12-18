@@ -7,6 +7,12 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,6 +55,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -63,6 +70,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +84,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -255,6 +265,7 @@ fun ConfigPage(
 
     // 读取当前目录（虚拟层读取应用私有存储新增的文件与空文件夹；真实层读取对应目录内容）
     LaunchedEffect(currentRealDir, openedMountNode, openedAppStorageDir, currentVirtualOnlyPath, nodes, refreshTick) {
+        val refreshStartAt = if (isRefreshing) System.currentTimeMillis() else 0L
         val dir = currentRealDir
         val mount = openedMountNode
         val appDir = openedAppStorageDir
@@ -302,7 +313,13 @@ fun ConfigPage(
                     ?: emptyList()
             }
         }
-        isRefreshing = false
+        if (isRefreshing) {
+            val elapsed = System.currentTimeMillis() - refreshStartAt
+            if (elapsed < 420L) {
+                delay(420L - elapsed)
+            }
+            isRefreshing = false
+        }
     }
 
     // 当前列表条目（虚拟层合并展示虚拟节点 + 应用私有数据目录中电脑新增的文件与空文件夹）
@@ -725,13 +742,54 @@ fun ConfigPage(
             }
         }
 
-        // 文件与文件夹列表（支持用户下拉刷新最新目录树）
+        // 文件与文件夹列表（支持用户下拉刷新最新目录树，松手后指示器图案反方向旋转）
+        val pullToRefreshState = rememberPullToRefreshState()
         PullToRefreshBox(
+            state = pullToRefreshState,
             isRefreshing = isRefreshing,
             onRefresh = {
                 isRefreshing = true
                 hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
                 refreshTick += 1
+            },
+            indicator = {
+                PullToRefreshDefaults.IndicatorBox(
+                    state = pullToRefreshState,
+                    isRefreshing = isRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    if (isRefreshing) {
+                        val infiniteTransition = rememberInfiniteTransition(label = "reverse_refresh_spin")
+                        val reverseAngle by infiniteTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = -360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 650, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart
+                            ),
+                            label = "reverse_refresh_angle"
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "正在刷新",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer { rotationZ = reverseAngle }
+                        )
+                    } else {
+                        val fraction = pullToRefreshState.distanceFraction.coerceIn(0f, 1.5f)
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "下拉刷新",
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = fraction.coerceIn(0.25f, 1f)),
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer { rotationZ = fraction * 270f }
+                        )
+                    }
+                }
             },
             modifier = Modifier.fillMaxSize()
         ) {

@@ -11,6 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -247,6 +250,10 @@ private fun TransportAppRoot(
                 NavHost(
                     navController = navController,
                     startDestination = MainTab.HOME.route,
+                    enterTransition = { fadeIn(animationSpec = tween(175)) },
+                    exitTransition = { fadeOut(animationSpec = tween(175)) },
+                    popEnterTransition = { fadeIn(animationSpec = tween(175)) },
+                    popExitTransition = { fadeOut(animationSpec = tween(175)) },
                     modifier = if (showBottomBar) Modifier.padding(innerPadding) else Modifier
                 ) {
                     composable(MainTab.HOME.route) {
