@@ -51,6 +51,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.lff.transport.core.hotspot.HotspotMonitor
+import com.lff.transport.core.hotspot.IpConflictChecker
+import com.lff.transport.data.model.AppSettings
+import com.lff.transport.data.model.RootMappingMode
+import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.model.ServiceRuntimeState
 import com.lff.transport.service.TransportServiceController
 import com.lff.transport.ui.components.PaperPlaneBreathingIcon
@@ -64,11 +68,15 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HomePage(
     runtimeState: ServiceRuntimeState,
+    settings: AppSettings,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showHotspotDialog by remember { mutableStateOf(false) }
+    var conflictIpToConfirm by remember { mutableStateOf<String?>(null) }
+    var isCheckingStart by remember { mutableStateOf(false) }
+    val isBusy = runtimeState.isTransitioning || isCheckingStart
 
     Column(
         modifier = modifier
@@ -99,20 +107,32 @@ fun HomePage(
                 } else {
                     BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 },
-                enabled = !runtimeState.isTransitioning,
+                enabled = !isBusy,
                 onClick = {
-                    if (runtimeState.isTransitioning) return@Surface
+                    if (isBusy) return@Surface
                     if (runtimeState.isRunning) {
                         TransportServiceController.stopService(context)
                     } else {
                         scope.launch {
-                            val hotspot = withContext(Dispatchers.IO) {
-                                HotspotMonitor.getHotspotInfo(context)
-                            }
-                            if (!hotspot.isEnabled) {
-                                showHotspotDialog = true
-                            } else {
+                            isCheckingStart = true
+                            try {
+                                val hotspot = withContext(Dispatchers.IO) {
+                                    HotspotMonitor.getHotspotInfo(context)
+                                }
+                                if (!hotspot.isEnabled) {
+                                    showHotspotDialog = true
+                                    return@launch
+                                }
+                                if (settings.runMode == RunMode.ROOT && settings.rootMappingMode == RootMappingMode.FIXED_IP) {
+                                    val targetIp = settings.fixedIpAddress.trim()
+                                    if (IpConflictChecker.isIpInUseByOtherDevice(targetIp)) {
+                                        conflictIpToConfirm = targetIp
+                                        return@launch
+                                    }
+                                }
                                 TransportServiceController.startService(context)
+                            } finally {
+                                isCheckingStart = false
                             }
                         }
                     }
@@ -123,13 +143,13 @@ fun HomePage(
                     contentAlignment = Alignment.Center
                 ) {
                     PaperPlaneBreathingIcon(
-                        isAnimating = runtimeState.isRunning && !runtimeState.isTransitioning,
+                        isAnimating = runtimeState.isRunning && !isBusy,
                         modifier = Modifier.size(152.dp)
                     )
                 }
             }
 
-            if (runtimeState.isTransitioning) {
+            if (isBusy) {
                 val spinTransition = rememberInfiniteTransition(label = "button_border_arc_spin")
                 val spinAngle by spinTransition.animateFloat(
                     initialValue = 0f,
@@ -167,6 +187,7 @@ fun HomePage(
 
             Text(
                 text = when {
+                    isCheckingStart -> "正在检测网络..."
                     runtimeState.isTransitioning && runtimeState.isRunning -> "正在停止..."
                     runtimeState.isTransitioning -> "正在启动..."
                     runtimeState.isRunning -> "点击停止"
@@ -243,6 +264,31 @@ fun HomePage(
             confirmButton = {
                 TextButton(onClick = { showHotspotDialog = false }) {
                     Text("确定")
+                }
+            }
+        )
+    }
+
+    conflictIpToConfirm?.let { conflictIp ->
+        AlertDialog(
+            onDismissRequest = { conflictIpToConfirm = null },
+            title = { Text("固定 IP 已被占用") },
+            text = {
+                Text("检测到局域网内已有其他设备正在使用 $conflictIp，直接启动可能导致网络冲突或无法访问。建议前往设置页更换其他 IP 地址。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        conflictIpToConfirm = null
+                        TransportServiceController.startService(context)
+                    }
+                ) {
+                    Text("仍要启动")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { conflictIpToConfirm = null }) {
+                    Text("取消")
                 }
             }
         )

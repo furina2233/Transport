@@ -62,6 +62,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lff.transport.BuildConfig
+import com.lff.transport.core.hotspot.IpConflictChecker
 import com.lff.transport.core.log.PortChecker
 import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.root.RootShellHelper
@@ -164,6 +165,9 @@ fun SettingsPage(
     // 弹窗提示状态
     var alertTitle by remember { mutableStateOf<String?>(null) }
     var alertMessage by remember { mutableStateOf("") }
+    var isCheckingFixedIp by remember { mutableStateOf(false) }
+    var pendingConflictApplyAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var conflictFixedIpAddress by remember { mutableStateOf<String?>(null) }
 
     // 日志保存目录选择器
     val logDirPicker = rememberLauncherForActivityResult(
@@ -519,16 +523,17 @@ fun SettingsPage(
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Button(
-                                enabled = hasRootMappingChanges,
+                                enabled = hasRootMappingChanges && !isCheckingFixedIp,
                                 onClick = {
                                     val mPort = mdnsPortText.toIntOrNull()
                                     val fPort = fixedIpPortText.toIntOrNull()
+                                    val trimmedFixedIp = fixedIpText.trim()
                                     if (selectedRootMapping == RootMappingMode.MDNS && mdnsProtocol == RootTransportProtocol.FTP && (mPort == null || mPort !in 1024..65535)) {
                                         Toast.makeText(context, "mDNS 端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
                                         return@Button
                                     }
                                     if (selectedRootMapping == RootMappingMode.FIXED_IP) {
-                                        val parts = fixedIpText.trim().split(".")
+                                        val parts = trimmedFixedIp.split(".")
                                         if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) {
                                             Toast.makeText(context, "请输入合法的 IPv4 地址", Toast.LENGTH_SHORT).show()
                                             return@Button
@@ -538,24 +543,46 @@ fun SettingsPage(
                                             return@Button
                                         }
                                     }
-                                    scope.launch {
-                                        settingsRepository.updateRootMappingConfig(
-                                            mode = selectedRootMapping,
-                                            smbShareName = smbShareName.trim(),
-                                            smbForwardPort445 = smbForward445,
-                                            mdnsHostName = mdnsHostName.trim(),
-                                            mdnsPort = mPort ?: settings.mdnsPort,
-                                            mdnsProtocol = mdnsProtocol,
-                                            fixedIpAddress = fixedIpText.trim(),
-                                            fixedIpPort = fPort ?: settings.fixedIpPort,
-                                            fixedIpForwardPort21 = fixedIpForward21,
-                                            fixedIpProtocol = fixedIpProtocol
-                                        )
-                                        Toast.makeText(context, "映射方式已应用", Toast.LENGTH_SHORT).show()
+
+                                    val commitMappingConfig: () -> Unit = {
+                                        scope.launch {
+                                            settingsRepository.updateRootMappingConfig(
+                                                mode = selectedRootMapping,
+                                                smbShareName = smbShareName.trim(),
+                                                smbForwardPort445 = smbForward445,
+                                                mdnsHostName = mdnsHostName.trim(),
+                                                mdnsPort = mPort ?: settings.mdnsPort,
+                                                mdnsProtocol = mdnsProtocol,
+                                                fixedIpAddress = trimmedFixedIp,
+                                                fixedIpPort = fPort ?: settings.fixedIpPort,
+                                                fixedIpForwardPort21 = fixedIpForward21,
+                                                fixedIpProtocol = fixedIpProtocol
+                                            )
+                                            Toast.makeText(context, "映射方式已应用", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+
+                                    if (selectedRootMapping == RootMappingMode.FIXED_IP) {
+                                        scope.launch {
+                                            isCheckingFixedIp = true
+                                            val inUse = try {
+                                                IpConflictChecker.isIpInUseByOtherDevice(trimmedFixedIp)
+                                            } finally {
+                                                isCheckingFixedIp = false
+                                            }
+                                            if (inUse) {
+                                                conflictFixedIpAddress = trimmedFixedIp
+                                                pendingConflictApplyAction = commitMappingConfig
+                                            } else {
+                                                commitMappingConfig()
+                                            }
+                                        }
+                                    } else {
+                                        commitMappingConfig()
                                     }
                                 }
                             ) {
-                                Text("应用")
+                                Text(if (isCheckingFixedIp) "检测中..." else "应用")
                             }
                         }
                     }
@@ -943,6 +970,41 @@ fun SettingsPage(
             confirmButton = {
                 TextButton(onClick = { alertTitle = null }) {
                     Text("确定")
+                }
+            }
+        )
+    }
+
+    conflictFixedIpAddress?.let { conflictIp ->
+        AlertDialog(
+            onDismissRequest = {
+                conflictFixedIpAddress = null
+                pendingConflictApplyAction = null
+            },
+            title = { Text("固定 IP 已被占用") },
+            text = {
+                Text("检测到局域网内已有其他设备正在使用 $conflictIp，继续应用可能导致网络冲突或无法访问，建议更换其他 IP 地址。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val action = pendingConflictApplyAction
+                        conflictFixedIpAddress = null
+                        pendingConflictApplyAction = null
+                        action?.invoke()
+                    }
+                ) {
+                    Text("仍要应用")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        conflictFixedIpAddress = null
+                        pendingConflictApplyAction = null
+                    }
+                ) {
+                    Text("取消")
                 }
             }
         )

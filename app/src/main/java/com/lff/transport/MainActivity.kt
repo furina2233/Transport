@@ -269,7 +269,10 @@ private fun TransportAppRoot(
                     modifier = if (showBottomBar) Modifier.padding(innerPadding) else Modifier
                 ) {
                     composable(MainTab.HOME.route) {
-                        HomePage(runtimeState = runtimeState)
+                        HomePage(
+                            runtimeState = runtimeState,
+                            settings = settings
+                        )
                     }
                     composable(MainTab.CONFIG.route) {
                         ConfigPage(
