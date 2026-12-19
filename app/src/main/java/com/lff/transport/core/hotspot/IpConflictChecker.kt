@@ -22,18 +22,27 @@ object IpConflictChecker {
         if (!isValidIpv4(ip)) return@withContext false
         if (isLocalDeviceIp(ip)) return@withContext false
 
-        // 先尝试通过 ROOT 执行 ping + ip neigh 联合探测（即便对端防火墙禁 ping，ARP 也会写入 REACHABLE/DELAY）
+        // 先排除本机 local 路由（含热点网关与历史残留），再刷新该 IP 的 ARP 缓存并用 ping + ip neigh 实时探测
         val rootProbe = runCatching {
             val res = RootShellHelper.exec(
                 """
-                if ping -c 1 -W 1 $ip >/dev/null 2>&1; then
-                  echo "IN_USE"
-                elif ip neigh show $ip 2>/dev/null | grep -Eq 'lladdr [0-9a-fA-F:]{17}.*(REACHABLE|DELAY|PERMANENT)'; then
-                  echo "IN_USE"
+                if ip route get $ip 2>/dev/null | grep -q '^local '; then
+                  echo "SELF"
+                else
+                  ip neigh flush to $ip 2>/dev/null || true
+                  if ping -c 1 -W 1 $ip >/dev/null 2>&1; then
+                    echo "IN_USE"
+                  elif ip neigh show $ip 2>/dev/null | grep -Eq 'lladdr [0-9a-fA-F:]{17}.*(REACHABLE|DELAY|PERMANENT)'; then
+                    echo "IN_USE"
+                  fi
                 fi
                 """.trimIndent()
             )
-            res.out.any { it.trim() == "IN_USE" }
+            when {
+                res.out.any { it.trim() == "SELF" } -> false
+                res.out.any { it.trim() == "IN_USE" } -> true
+                else -> false
+            }
         }.getOrNull()
 
         if (rootProbe != null) {

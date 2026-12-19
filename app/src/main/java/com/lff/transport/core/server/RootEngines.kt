@@ -294,6 +294,7 @@ class FixedIpRootEngine(
                 val extraCleanup = buildList {
                     add("iptables -D INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || true")
                     if (targetIp != hotspot.ipAddress) {
+                        add("ip route del local $targetIp/32 dev '$escIface' table local 2>/dev/null || true")
                         add("ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true")
                     }
                 }
@@ -365,6 +366,7 @@ class FixedIpRootEngine(
                     "iptables -D INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || true"
                 )
                 if (targetIp != hotspot.ipAddress) {
+                    cleanupCmds += "ip route del local $targetIp/32 dev '$escIface' table local 2>/dev/null || true"
                     cleanupCmds += "ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true"
                 }
                 RootShellHelper.exec(*cleanupCmds.toTypedArray())
