@@ -109,7 +109,9 @@ fun HomePage(
                 },
                 enabled = !isBusy,
                 onClick = {
-                    if (isBusy) return@Surface
+                    if (isBusy || runtimeState.isTransitioning || TransportServiceController.state.value.isTransitioning) {
+                        return@Surface
+                    }
                     if (runtimeState.isRunning) {
                         TransportServiceController.stopService(context)
                     } else {

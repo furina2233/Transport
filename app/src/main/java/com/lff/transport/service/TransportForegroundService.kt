@@ -60,6 +60,7 @@ object TransportServiceController {
     }
 
     fun startService(context: Context) {
+        if (_state.value.isTransitioning || _state.value.isRunning) return
         _state.value = _state.value.copy(isTransitioning = true, statusMessage = "")
         val intent = Intent(context, TransportForegroundService::class.java).apply {
             action = TransportForegroundService.ACTION_START
@@ -76,7 +77,7 @@ object TransportServiceController {
     }
 
     fun stopService(context: Context) {
-        if (!_state.value.isRunning && !_state.value.isTransitioning) return
+        if (_state.value.isTransitioning || !_state.value.isRunning) return
         _state.value = _state.value.copy(isTransitioning = true)
         val intent = Intent(context, TransportForegroundService::class.java).apply {
             action = TransportForegroundService.ACTION_STOP
