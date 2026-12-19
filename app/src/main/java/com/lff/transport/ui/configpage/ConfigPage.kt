@@ -94,7 +94,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.lff.transport.core.hotspot.HotspotMonitor
 import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.vfs.AppStorageHelper
 import com.lff.transport.core.vfs.ClipboardCopyItem
@@ -103,6 +102,7 @@ import com.lff.transport.core.vfs.PathResolver
 import com.lff.transport.core.vfs.QuickAccessHelper
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.RootMappingMode
+import com.lff.transport.data.model.RootTransportProtocol
 import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.model.ServiceRuntimeState
 import com.lff.transport.data.model.VirtualNode
@@ -209,14 +209,6 @@ fun ConfigPage(
             } finally {
                 cm?.removePrimaryClipChangedListener(listener)
             }
-        }
-    }
-
-    // 刷新热点 IP（随手动下拉或进入页面刷新，不做后台自动轮询）
-    var foregroundHotspotIp by remember { mutableStateOf("") }
-    LaunchedEffect(refreshTick) {
-        foregroundHotspotIp = withContext(Dispatchers.IO) {
-            HotspotMonitor.getHotspotInfo(context).ipAddress
         }
     }
 
@@ -530,39 +522,24 @@ fun ConfigPage(
         if (parts.isEmpty()) "/" else "/" + parts.joinToString("/")
     }
 
-    val addressPrefix = remember(runtimeState, settings, foregroundHotspotIp) {
+    val addressPrefix = remember(runtimeState, settings) {
         if (runtimeState.isRunning && runtimeState.mappingAddress.isNotBlank()) {
             runtimeState.mappingAddress
                 .removePrefix("ftp://")
                 .removePrefix("\\\\")
                 .trimEnd('/')
+        } else if (settings.runMode == RunMode.ROOT && settings.rootMappingMode == RootMappingMode.FIXED_IP) {
+            val targetIp = settings.fixedIpAddress.trim().ifBlank { "192.168.43.1" }
+            if (settings.fixedIpProtocol == RootTransportProtocol.SMB) {
+                val shareName = settings.smbShareName.trim().ifBlank { "Transport" }
+                "\\\\$targetIp\\$shareName"
+            } else if (settings.fixedIpForwardPort21) {
+                "ftp://$targetIp"
+            } else {
+                "ftp://$targetIp:${settings.fixedIpPort}"
+            }
         } else {
-            val ip = foregroundHotspotIp.ifBlank {
-                if (settings.runMode == RunMode.ROOT && settings.rootMappingMode == RootMappingMode.FIXED_IP) {
-                    settings.fixedIpAddress
-                } else {
-                    "未启动"
-                }
-            }
-            val port = when (settings.runMode) {
-                RunMode.NORMAL -> settings.ftpPort
-                RunMode.ROOT -> when (settings.rootMappingMode) {
-                    RootMappingMode.MDNS -> if (settings.mdnsProtocol == com.lff.transport.data.model.RootTransportProtocol.SMB) {
-                        if (settings.smbForwardPort445) 445 else 4450
-                    } else {
-                        settings.mdnsPort
-                    }
-
-                    RootMappingMode.FIXED_IP -> if (settings.fixedIpProtocol == com.lff.transport.data.model.RootTransportProtocol.SMB) {
-                        if (settings.smbForwardPort445) 445 else 4450
-                    } else if (settings.fixedIpForwardPort21) {
-                        21
-                    } else {
-                        settings.fixedIpPort
-                    }
-                }
-            }
-            "$ip:$port"
+            "{网络地址}"
         }
     }
 
