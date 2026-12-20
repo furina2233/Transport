@@ -145,7 +145,7 @@ fun HomePage(
                     contentAlignment = Alignment.Center
                 ) {
                     PaperPlaneBreathingIcon(
-                        isAnimating = runtimeState.isRunning && !isBusy,
+                        isAnimating = runtimeState.isRunning && !runtimeState.isPaused && !isBusy,
                         modifier = Modifier.size(152.dp)
                     )
                 }
@@ -202,7 +202,15 @@ fun HomePage(
             Spacer(modifier = Modifier.height(32.dp))
 
             // 服务运行状态展示区
-            if (runtimeState.isRunning) {
+            if (runtimeState.isRunning && runtimeState.isPaused) {
+                Text(
+                    text = "服务暂停中，将电脑连接热点自动恢复",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center
+                )
+            } else if (runtimeState.isRunning) {
                 Text(
                     text = "服务运行中：",
                     style = MaterialTheme.typography.titleMedium,

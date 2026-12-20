@@ -35,6 +35,7 @@ class SettingsRepository(private val context: Context) {
         val PASSWORD = stringPreferencesKey("password")
         val FILENAME_ENCODING = stringPreferencesKey("filename_encoding")
         val KEEP_ALIVE_SCREEN_OFF = booleanPreferencesKey("keep_alive_screen_off")
+        val AUTO_PAUSE_NO_HOTSPOT_CLIENTS = booleanPreferencesKey("auto_pause_no_hotspot_clients")
         val IDLE_TIMEOUT_MINUTES = intPreferencesKey("idle_timeout_minutes")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val SHOW_NOTIFICATION_ACTIONS = booleanPreferencesKey("show_notification_actions")
@@ -69,6 +70,7 @@ class SettingsRepository(private val context: Context) {
                 runCatching { FilenameEncoding.valueOf(it) }.getOrNull()
             } ?: FilenameEncoding.UTF_8,
             keepAliveOnScreenOff = prefs[Keys.KEEP_ALIVE_SCREEN_OFF] ?: true,
+            autoPauseWhenNoHotspotClients = prefs[Keys.AUTO_PAUSE_NO_HOTSPOT_CLIENTS] ?: true,
             idleTimeoutMinutes = prefs[Keys.IDLE_TIMEOUT_MINUTES] ?: 0,
             themeMode = prefs[Keys.THEME_MODE]?.let {
                 runCatching { ThemeMode.valueOf(it) }.getOrNull()
@@ -154,6 +156,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateKeepAliveOnScreenOff(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.KEEP_ALIVE_SCREEN_OFF] = enabled }
+    }
+
+    suspend fun updateAutoPauseWhenNoHotspotClients(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_PAUSE_NO_HOTSPOT_CLIENTS] = enabled }
     }
 
     suspend fun updateIdleTimeoutMinutes(minutes: Int) {

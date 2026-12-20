@@ -204,6 +204,27 @@ class TransportForegroundService : Service() {
                 currentEngine = null
                 releaseLocks()
 
+                // ROOT 模式下开启“无设备连接热点时自动暂停”时，若当前无设备连入热点则直接进入暂停态
+                if (settings.runMode == RunMode.ROOT && settings.autoPauseWhenNoHotspotClients) {
+                    val hotspotClients = HotspotMonitor.getHotspotConnectedClientCount(hotspot.interfaceName)
+                    if (hotspotClients == 0) {
+                        val pausedState = ServiceRuntimeState(
+                            isRunning = true,
+                            isPaused = true,
+                            isTransitioning = false,
+                            mappingAddress = "",
+                            activePort = 0,
+                            activeClientCount = 0,
+                            statusMessage = ""
+                        )
+                        TransportServiceController.updateState(pausedState)
+                        updateNotification(pausedState)
+                        AppLogger.info(TAG, "当前热点连接设备数为 0，服务进入自动暂停态，等待设备连接后恢复")
+                        startGuards(settings)
+                        return@withLock
+                    }
+                }
+
                 val onClientChanged: (Int) -> Unit = { count ->
                     val cur = TransportServiceController.state.value
                     if (cur.isRunning) {
@@ -293,6 +314,7 @@ class TransportForegroundService : Service() {
             old.password != new.password ||
             old.filenameEncoding != new.filenameEncoding ||
             old.keepAliveOnScreenOff != new.keepAliveOnScreenOff ||
+            old.autoPauseWhenNoHotspotClients != new.autoPauseWhenNoHotspotClients ||
             old.idleTimeoutMinutes != new.idleTimeoutMinutes ||
             old.allowAllPartitions != new.allowAllPartitions ||
             old.smbShareName != new.smbShareName ||
@@ -316,7 +338,7 @@ class TransportForegroundService : Service() {
         guardJob?.cancel()
         guardJob = serviceScope.launch {
             while (isActive) {
-                delay(2500L)
+                delay(5000L)
                 // 周期性校验热点是否仍然开启
                 val info = HotspotMonitor.getHotspotInfo(applicationContext)
                 if (!info.isEnabled) {
@@ -325,18 +347,57 @@ class TransportForegroundService : Service() {
                     break
                 }
 
-                // 空闲自动停止检查
-                if (settings.idleTimeoutMinutes > 0) {
-                    val timeoutMs = settings.idleTimeoutMinutes * 60_000L
+                // ROOT 模式下开启“无设备连接热点时自动暂停”时，按热点连接设备数自动暂停/恢复映射引擎
+                val latestSettings = liveSettings
+                if (latestSettings.runMode == RunMode.ROOT && latestSettings.autoPauseWhenNoHotspotClients) {
+                    val hotspotClients = HotspotMonitor.getHotspotConnectedClientCount(info.interfaceName)
+                    val curState = TransportServiceController.state.value
+                    if (hotspotClients == 0 && curState.isRunning && !curState.isPaused) {
+                        pauseEngineForNoClients()
+                        continue
+                    } else if (hotspotClients > 0 && curState.isRunning && curState.isPaused) {
+                        AppLogger.info(TAG, "检测到已有 $hotspotClients 台设备连接热点，自动恢复映射服务...")
+                        startSharing()
+                        break
+                    }
+                }
+
+                // 空闲自动停止检查（仅在未暂停状态下计数）
+                val curState = TransportServiceController.state.value
+                if (!curState.isPaused && latestSettings.idleTimeoutMinutes > 0) {
+                    val timeoutMs = latestSettings.idleTimeoutMinutes * 60_000L
                     val idleMs = System.currentTimeMillis() - lastActivityMs.get()
-                    val clients = TransportServiceController.state.value.activeClientCount
+                    val clients = curState.activeClientCount
                     if (clients == 0 && idleMs >= timeoutMs) {
-                        AppLogger.info(TAG, "已超过 ${settings.idleTimeoutMinutes} 分钟无活跃连接，自动停止服务")
+                        AppLogger.info(TAG, "已超过 ${latestSettings.idleTimeoutMinutes} 分钟无活跃连接，自动停止服务")
                         stopSharingAndSelf("空闲超时，服务已自动停止")
                         break
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun pauseEngineForNoClients() {
+        lifecycleMutex.withLock {
+            val cur = TransportServiceController.state.value
+            if (!cur.isRunning || cur.isPaused) return@withLock
+            val engine = currentEngine
+            currentEngine = null
+            runCatching { engine?.stop() }
+            releaseLocks()
+            val pausedState = ServiceRuntimeState(
+                isRunning = true,
+                isPaused = true,
+                isTransitioning = false,
+                mappingAddress = "",
+                activePort = 0,
+                activeClientCount = 0,
+                statusMessage = ""
+            )
+            TransportServiceController.updateState(pausedState)
+            updateNotification(pausedState)
+            AppLogger.info(TAG, "检测到热点连接设备数为 0，已自动暂停映射服务")
         }
     }
 
@@ -415,22 +476,33 @@ class TransportForegroundService : Service() {
     }
 
     private fun updateNotification(state: ServiceRuntimeState) {
-        val title = if (state.activeClientCount > 0) {
-            "服务运行中（已连接 ${state.activeClientCount} 台设备）"
+        val title = when {
+            state.isPaused -> "服务暂停中"
+            state.activeClientCount > 0 -> "服务运行中（已连接 ${state.activeClientCount} 台设备）"
+            else -> "服务运行中"
+        }
+        val content = if (state.isPaused) {
+            "将电脑连接热点自动恢复"
         } else {
-            "服务运行中"
+            state.mappingAddress
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(
             NOTIFICATION_ID,
-            buildNotification(title, state.mappingAddress, liveSettings.showNotificationActions)
+            buildNotification(
+                title = title,
+                address = content,
+                showActions = liveSettings.showNotificationActions,
+                canCopyAddress = !state.isPaused && state.mappingAddress.isNotBlank()
+            )
         )
     }
 
     private fun buildNotification(
         title: String,
         address: String,
-        showActions: Boolean
+        showActions: Boolean,
+        canCopyAddress: Boolean = address.isNotBlank()
     ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -452,7 +524,7 @@ class TransportForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
 
         if (showActions) {
-            if (address.isNotBlank()) {
+            if (canCopyAddress) {
                 val copyIntent = Intent(this, TransportForegroundService::class.java).apply {
                     action = ACTION_COPY_ADDRESS
                 }

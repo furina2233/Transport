@@ -74,6 +74,7 @@ data class AppSettings(
     val filenameEncoding: FilenameEncoding = FilenameEncoding.UTF_8,
     // 连接与保活设置
     val keepAliveOnScreenOff: Boolean = true,
+    val autoPauseWhenNoHotspotClients: Boolean = true,
     val idleTimeoutMinutes: Int = 0,
     // 外观与通知设置
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -136,6 +137,7 @@ data class VirtualNode(
  */
 data class ServiceRuntimeState(
     val isRunning: Boolean = false,
+    val isPaused: Boolean = false,
     val isTransitioning: Boolean = false,
     val mappingAddress: String = "",
     val activePort: Int = 0,

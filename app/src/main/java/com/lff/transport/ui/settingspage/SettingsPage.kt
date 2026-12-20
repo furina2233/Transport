@@ -742,6 +742,21 @@ fun SettingsPage(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
+                    SwitchRow(
+                        title = "无设备连接热点时自动暂停",
+                        subtitle = if (settings.runMode == RunMode.ROOT) {
+                            "检测到热点连接设备数为 0 时自动暂停映射服务，有电脑连接热点时自动恢复"
+                        } else {
+                            "检测到热点连接设备数为 0 时自动暂停映射服务，有电脑连接热点时自动恢复（常规模式无效）"
+                        },
+                        checked = settings.autoPauseWhenNoHotspotClients,
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.updateAutoPauseWhenNoHotspotClients(enabled) }
+                        }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
                     Text(
                         text = "空闲自动停止",
                         style = MaterialTheme.typography.bodyLarge,

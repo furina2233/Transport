@@ -7,6 +7,9 @@ import android.content.IntentFilter
 import android.net.wifi.WifiManager
 import android.os.Build
 import com.lff.transport.core.log.AppLogger
+import com.lff.transport.core.root.RootShellHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -57,6 +60,48 @@ object HotspotMonitor {
         }
 
         return HotspotInfo(isEnabled = false)
+    }
+
+    /**
+     * 通过 ROOT 权限检测当前连接至手机热点的设备数量
+     * 优先通过 iw station dump 获取二层实时关联数，不可用时回退至 dumpsys wifi 的 WifiClient 统计；
+     * 若无法检测（如无 ROOT 权限），返回 -1
+     */
+    suspend fun getHotspotConnectedClientCount(interfaceName: String): Int = withContext(Dispatchers.IO) {
+        val iface = interfaceName.trim()
+        val escIface = RootShellHelper.escapeSingleQuotes(iface)
+        val iwBlock = if (iface.isNotBlank()) {
+            """
+            IW_BIN=""
+            if command -v iw >/dev/null 2>&1; then
+              IW_BIN="iw"
+            elif [ -x /vendor/bin/iw ]; then
+              IW_BIN="/vendor/bin/iw"
+            elif [ -x /system/bin/iw ]; then
+              IW_BIN="/system/bin/iw"
+            fi
+            if [ -n "${'$'}IW_BIN" ]; then
+              OUT=${'$'}("${'$'}IW_BIN" dev '$escIface' station dump 2>/dev/null)
+              if [ "${'$'}?" = "0" ]; then
+                printf '%s\n' "${'$'}OUT" | grep -c '^Station '
+                exit 0
+              fi
+            fi
+            """.trimIndent()
+        } else {
+            ""
+        }
+        val script = """
+            $iwBlock
+            WIFI_DUMP=${'$'}(dumpsys wifi 2>/dev/null)
+            if [ -n "${'$'}WIFI_DUMP" ]; then
+              printf '%s\n' "${'$'}WIFI_DUMP" | grep -c 'WifiClient{'
+              exit 0
+            fi
+            echo "-1"
+        """.trimIndent()
+        val res = RootShellHelper.exec(script)
+        res.out.lastOrNull()?.trim()?.toIntOrNull() ?: -1
     }
 
     /**
