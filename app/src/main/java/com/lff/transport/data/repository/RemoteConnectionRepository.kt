@@ -75,6 +75,14 @@ class RemoteConnectionRepository(private val context: Context) {
         }
     }
 
+    suspend fun setManuallyClosed(id: String, closed: Boolean) {
+        context.remoteConnectionsDataStore.edit { prefs ->
+            val current = decodeList(prefs[Keys.CONNECTIONS_JSON])
+            val next = current.map { if (it.id == id) it.copy(manuallyClosed = closed) else it }
+            prefs[Keys.CONNECTIONS_JSON] = json.encodeToString(next)
+        }
+    }
+
     private fun decodeList(raw: String?): List<RemoteConnection> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {

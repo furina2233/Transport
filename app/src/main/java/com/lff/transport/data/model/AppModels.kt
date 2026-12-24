@@ -178,7 +178,8 @@ data class RemoteConnection(
     val anonymous: Boolean = true,
     val username: String = "",
     val password: String = "",
-    val encoding: FilenameEncoding = FilenameEncoding.UTF_8
+    val encoding: FilenameEncoding = FilenameEncoding.UTF_8,
+    val manuallyClosed: Boolean = false
 ) {
     /**
      * 规范化主机地址与共享名：

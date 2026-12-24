@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Folder
@@ -143,10 +144,10 @@ fun ConnectPage(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
-    // 当前各连接的在线状态映射与手动关闭集合
+    // 当前各连接的在线状态映射
     val statusMap = remember { mutableStateMapOf<String, ConnectionStatus>() }
-    var manuallyClosedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var probeTick by remember { mutableIntStateOf(0) }
+    var lastProbedTick by remember { mutableIntStateOf(-1) }
     var isProbingAll by remember { mutableStateOf(false) }
 
     // 已挂载的远端文件夹列表
@@ -228,22 +229,30 @@ fun ConnectPage(
         }
     }
 
-    // 并发探测全部已保存连接的可用状态（跳过用户手动关闭的连接）
+    // 并发探测未手动关闭的连接（手动关闭状态已持久化，切页或下拉刷新都不会自动重连）
     LaunchedEffect(connections, probeTick) {
         if (connections.isEmpty()) {
             isProbingAll = false
             return@LaunchedEffect
         }
+        val forceProbeAll = probeTick != lastProbedTick
+        lastProbedTick = probeTick
         val startAt = System.currentTimeMillis()
         try {
-            val targets = connections.filterNot { it.id in manuallyClosedIds }
-            connections.filter { it.id in manuallyClosedIds }.forEach {
+            connections.filter { it.manuallyClosed }.forEach {
                 statusMap[it.id] = ConnectionStatus.DISCONNECTED
             }
-            targets.forEach { conn ->
-                if (statusMap[conn.id] == null || probeTick > 0) {
-                    statusMap[conn.id] = ConnectionStatus.CONNECTING
+            val targets = connections.filter { conn ->
+                !conn.manuallyClosed && (forceProbeAll || statusMap[conn.id] == null)
+            }
+            if (targets.isEmpty()) {
+                if (isProbingAll) {
+                    delay(300L)
                 }
+                return@LaunchedEffect
+            }
+            targets.forEach { conn ->
+                statusMap[conn.id] = ConnectionStatus.CONNECTING
             }
             val results = targets.map { conn ->
                 async {
@@ -252,7 +261,10 @@ fun ConnectPage(
                 }
             }.awaitAll()
             results.forEach { (id, status) ->
-                statusMap[id] = status
+                val latest = connections.firstOrNull { it.id == id }
+                if (latest != null && !latest.manuallyClosed) {
+                    statusMap[id] = status
+                }
             }
             if (isProbingAll) {
                 val elapsed = System.currentTimeMillis() - startAt
@@ -483,8 +495,10 @@ fun ConnectPage(
                                     if (targetConn == null) {
                                         Toast.makeText(context, "对应的远端连接已删除", Toast.LENGTH_SHORT).show()
                                     } else {
-                                        manuallyClosedIds = manuallyClosedIds - targetConn.id
-                                        activeConnection = targetConn
+                                        if (targetConn.manuallyClosed) {
+                                            scope.launch { connectionRepository.setManuallyClosed(targetConn.id, false) }
+                                        }
+                                        activeConnection = targetConn.copy(manuallyClosed = false)
                                         remotePath = mount.remotePath
                                         remoteEntries = emptyList()
                                         remoteError = null
@@ -540,22 +554,28 @@ fun ConnectPage(
                                 connection = conn,
                                 status = status,
                                 onClick = {
-                                    manuallyClosedIds = manuallyClosedIds - conn.id
-                                    activeConnection = conn
+                                    if (conn.manuallyClosed) {
+                                        scope.launch { connectionRepository.setManuallyClosed(conn.id, false) }
+                                    }
+                                    activeConnection = conn.copy(manuallyClosed = false)
                                     remotePath = "/"
                                     remoteEntries = emptyList()
                                     remoteError = null
                                 },
                                 onCloseConnection = {
-                                    manuallyClosedIds = manuallyClosedIds + conn.id
                                     statusMap[conn.id] = ConnectionStatus.DISCONNECTED
+                                    scope.launch {
+                                        connectionRepository.setManuallyClosed(conn.id, true)
+                                    }
                                     Toast.makeText(context, "已关闭连接 ${conn.name}", Toast.LENGTH_SHORT).show()
                                 },
                                 onEditConfig = { editingConnection = conn },
                                 onRename = { renamingConnection = conn },
                                 onRetryProbe = {
-                                    manuallyClosedIds = manuallyClosedIds - conn.id
                                     scope.launch {
+                                        if (conn.manuallyClosed) {
+                                            connectionRepository.setManuallyClosed(conn.id, false)
+                                        }
                                         statusMap[conn.id] = ConnectionStatus.CONNECTING
                                         val ok = RemoteFileClient.testConnection(conn).isSuccess
                                         statusMap[conn.id] = if (ok) {
@@ -1460,12 +1480,21 @@ private fun ConnectionItemRow(
             }
         }
 
-        // 长按呼出对应连接的右键菜单：关闭连接、调整配置、修改名字、重新检测、删除
+        // 长按呼出对应连接的右键菜单：连接/关闭连接、调整配置、修改名字、重新检测、删除
         DropdownMenu(
             expanded = showContextMenu,
             onDismissRequest = { showContextMenu = false }
         ) {
-            if (status != ConnectionStatus.DISCONNECTED) {
+            if (status == ConnectionStatus.DISCONNECTED) {
+                DropdownMenuItem(
+                    text = { Text("连接") },
+                    leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
+                    onClick = {
+                        showContextMenu = false
+                        onRetryProbe()
+                    }
+                )
+            } else {
                 DropdownMenuItem(
                     text = { Text("关闭连接") },
                     leadingIcon = { Icon(Icons.Outlined.LinkOff, contentDescription = null) },
