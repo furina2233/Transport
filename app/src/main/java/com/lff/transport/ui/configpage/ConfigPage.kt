@@ -1030,6 +1030,8 @@ fun ConfigPage(
                             Toast.makeText(context, "已$verb $resultCount 项到 $destDirPath", Toast.LENGTH_SHORT).show()
                         }
                     }
+
+                    DirectoryPickerMode.MOUNT_TARGET -> Unit
                 }
             }
         )

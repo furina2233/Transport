@@ -61,12 +61,14 @@ enum class DirectoryPickerMode {
     /** 选择复制目标文件夹 */
     COPY_TARGET,
     /** 选择移动目标文件夹 */
-    MOVE_TARGET
+    MOVE_TARGET,
+    /** 选择远端文件夹的本地挂载目标位置 */
+    MOUNT_TARGET
 }
 
 /**
  * 可复用的应用内置目录选择器弹窗：
- * - 默认初始位置始终为 /storage/emulated/0
+ * - 支持传入自定义初始路径（未传时默认为 /storage/emulated/0）
  * - 路径栏左侧始终显示返回按钮，不可返回时自动禁用
  * - 仅在应用前台时通过 FileObserver / 前台轮询热更新目录列表
  */
@@ -74,6 +76,7 @@ enum class DirectoryPickerMode {
 fun BuiltInDirectoryPickerDialog(
     mode: DirectoryPickerMode,
     allowAllPartitions: Boolean,
+    initialPath: String? = null,
     onDismiss: () -> Unit,
     onConfirmPaths: (List<String>) -> Unit
 ) {
@@ -83,8 +86,10 @@ fun BuiltInDirectoryPickerDialog(
         if (allowAllPartitions) "/" else defaultStorageRoot
     }
 
-    // 无论是否允许所有分区，默认位置始终为 /storage/emulated/0
-    var currentPath by remember(defaultStorageRoot) { mutableStateOf(defaultStorageRoot) }
+    val startPath = remember(defaultStorageRoot, initialPath) {
+        initialPath?.takeIf { it.isNotBlank() } ?: defaultStorageRoot
+    }
+    var currentPath by remember(startPath) { mutableStateOf(startPath) }
     var subDirs by remember { mutableStateOf<List<String>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var reloadTick by remember { mutableIntStateOf(0) }
@@ -148,11 +153,13 @@ fun BuiltInDirectoryPickerDialog(
         DirectoryPickerMode.MAP_FOLDERS -> "选择要映射的文件夹"
         DirectoryPickerMode.COPY_TARGET -> "选择复制目标位置"
         DirectoryPickerMode.MOVE_TARGET -> "选择移动目标位置"
+        DirectoryPickerMode.MOUNT_TARGET -> "选择挂载目标位置"
     }
     val confirmLabel = when (mode) {
         DirectoryPickerMode.MAP_FOLDERS -> if (selectedPaths.isNotEmpty()) "确认 (${selectedPaths.size})" else "确认"
         DirectoryPickerMode.COPY_TARGET -> "复制到此处"
         DirectoryPickerMode.MOVE_TARGET -> "移动到此处"
+        DirectoryPickerMode.MOUNT_TARGET -> "挂载到此处"
     }
 
     AlertDialog(

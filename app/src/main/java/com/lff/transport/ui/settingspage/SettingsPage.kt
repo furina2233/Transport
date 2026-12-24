@@ -71,6 +71,7 @@ import com.lff.transport.core.vfs.PathResolver
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
 import com.lff.transport.data.model.IdleTimeoutOption
+import com.lff.transport.data.model.RemoteMountMode
 import com.lff.transport.data.model.RootMappingMode
 import com.lff.transport.data.model.RootTransportProtocol
 import com.lff.transport.data.model.RunMode
@@ -158,6 +159,11 @@ fun SettingsPage(
 
     // 常规模式自定义端口草稿状态
     var ftpPortText by remember(settings.ftpPort) { mutableStateOf(settings.ftpPort.toString()) }
+
+    // 远程连接挂载方式草稿状态
+    var selectedRemoteMountMode by remember(settings.remoteMountMode) {
+        mutableStateOf(settings.remoteMountMode)
+    }
 
     // 账号密码草稿状态
     var usernameText by remember(settings.username) { mutableStateOf(settings.username) }
@@ -590,7 +596,73 @@ fun SettingsPage(
                 }
             }
 
-            // 3. 自定义端口卡片（仅常规模式）
+            // 3. 远程连接卡片（位于映射方式下方，提供 SAF 与 FUSE 两种挂载方式）
+            item {
+                SettingsSection(title = "远程连接") {
+                    Text(
+                        text = "挂载方式",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        RemoteMountMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = selectedRemoteMountMode == mode,
+                                onClick = { selectedRemoteMountMode = mode },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = idx,
+                                    count = RemoteMountMode.entries.size
+                                )
+                            ) {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = when (selectedRemoteMountMode) {
+                            RemoteMountMode.SAF ->
+                                "通过 Android 系统存储访问框架（DocumentsProvider）挂载远端文件夹，无需 ROOT 权限，兼容系统文件选择器与支持 SAF 的应用。"
+
+                            RemoteMountMode.FUSE -> if (settings.runMode == RunMode.ROOT) {
+                                "在 ROOT 模式下通过 FUSE 用户态文件系统挂载到指定本地路径（需设备具备 rclone/fusermount 环境，且可能受 SELinux 或命名空间限制）。"
+                            } else {
+                                "通过 FUSE 用户态文件系统挂载到指定本地路径（需要 ROOT 模式，当前常规模式不可用）。"
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Button(
+                            enabled = selectedRemoteMountMode != settings.remoteMountMode,
+                            onClick = {
+                                scope.launch {
+                                    settingsRepository.updateRemoteMountMode(selectedRemoteMountMode)
+                                    Toast.makeText(
+                                        context,
+                                        "远程挂载方式已设为 ${selectedRemoteMountMode.label}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        ) {
+                            Text("应用")
+                        }
+                    }
+                }
+            }
+
+            // 4. 自定义端口卡片（仅常规模式）
             if (settings.runMode == RunMode.NORMAL) {
                 item {
                     SettingsSection(title = "自定义端口") {

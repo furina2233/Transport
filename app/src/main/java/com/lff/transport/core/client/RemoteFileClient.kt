@@ -190,6 +190,94 @@ object RemoteFileClient {
             }
         }
 
+    suspend fun uploadFile(conn: RemoteConnection, localFile: File, targetRemoteDir: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!localFile.exists() || !localFile.isFile) {
+                return@withContext Result.failure(IllegalArgumentException("本地源文件不存在"))
+            }
+            val remotePath = joinRemotePath(targetRemoteDir, localFile.name)
+            when (conn.protocol) {
+                RemoteProtocol.SMB -> withSmbShare(conn) { share ->
+                    share.openFile(
+                        toSmbPath(remotePath),
+                        EnumSet.of(AccessMask.GENERIC_WRITE),
+                        null,
+                        SMB2ShareAccess.ALL,
+                        SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                        null
+                    ).use { remoteFile ->
+                        localFile.inputStream().use { input ->
+                            remoteFile.outputStream.use { output ->
+                                input.copyTo(output, bufferSize = 64 * 1024)
+                                output.flush()
+                            }
+                        }
+                    }
+                }
+
+                RemoteProtocol.FTP -> withFtpSession(conn) { session ->
+                    session.command("TYPE I")
+                    val dataSocket = session.openPassiveSocket()
+                    try {
+                        val resp = session.command("STOR $remotePath")
+                        if (!resp.startsWith("150") && !resp.startsWith("125")) {
+                            error("上传失败: $resp")
+                        }
+                        localFile.inputStream().use { input ->
+                            dataSocket.getOutputStream().use { output ->
+                                input.copyTo(output, bufferSize = 64 * 1024)
+                                output.flush()
+                            }
+                        }
+                        runCatching { dataSocket.close() }
+                        session.readReply()
+                    } finally {
+                        runCatching { dataSocket.close() }
+                    }
+                    Unit
+                }
+            }
+        }
+
+    suspend fun moveEntry(conn: RemoteConnection, entry: RemoteEntry, targetRemoteDir: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val normDir = normalizeRemotePath(targetRemoteDir)
+            val dstPath = joinRemotePath(normDir, entry.name)
+            if (dstPath == entry.fullPath) return@withContext Result.success(Unit)
+            when (conn.protocol) {
+                RemoteProtocol.SMB -> withSmbShare(conn) { share ->
+                    val srcSmb = toSmbPath(entry.fullPath)
+                    val dstSmb = toSmbPath(dstPath)
+                    if (entry.isDirectory) {
+                        share.openDirectory(
+                            srcSmb,
+                            EnumSet.of(AccessMask.DELETE, AccessMask.GENERIC_READ),
+                            null,
+                            SMB2ShareAccess.ALL,
+                            SMB2CreateDisposition.FILE_OPEN,
+                            null
+                        ).use { it.rename(dstSmb, false) }
+                    } else {
+                        share.openFile(
+                            srcSmb,
+                            EnumSet.of(AccessMask.DELETE, AccessMask.GENERIC_READ),
+                            null,
+                            SMB2ShareAccess.ALL,
+                            SMB2CreateDisposition.FILE_OPEN,
+                            null
+                        ).use { it.rename(dstSmb, false) }
+                    }
+                }
+
+                RemoteProtocol.FTP -> withFtpSession(conn) { session ->
+                    val r1 = session.command("RNFR ${entry.fullPath}")
+                    if (!r1.startsWith("350")) error("移动失败: $r1")
+                    val r2 = session.command("RNTO $dstPath")
+                    if (!r2.startsWith("250")) error("移动失败: $r2")
+                }
+            }
+        }
+
     // ==================== SMB 实现 ====================
 
     private fun testSmb(conn: RemoteConnection): Result<Unit> = withSmbShare(conn) { share ->

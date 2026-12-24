@@ -215,9 +215,9 @@ private fun TransportAppRoot(
         val showBottomBar = currentRoute != ROUTE_LOG && currentRoute != ROUTE_LICENSE
         var configSelectionBottomBar by remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
 
-        // 离开配置页时清空覆盖在底部 Tab 栏上的多选操作栏
+        // 离开配置页与连接页时清空覆盖在底部 Tab 栏上的多选操作栏
         LaunchedEffect(currentRoute) {
-            if (currentRoute != MainTab.CONFIG.route) {
+            if (currentRoute != MainTab.CONFIG.route && currentRoute != MainTab.CONNECT.route) {
                 configSelectionBottomBar = null
             }
         }
@@ -286,8 +286,10 @@ private fun TransportAppRoot(
                     }
                     composable(MainTab.CONNECT.route) {
                         ConnectPage(
+                            settings = settings,
                             connections = remoteConnections,
-                            connectionRepository = connectionRepo
+                            connectionRepository = connectionRepo,
+                            onSelectionBottomBarChanged = { bar -> configSelectionBottomBar = bar }
                         )
                     }
                     composable(MainTab.CONFIG.route) {

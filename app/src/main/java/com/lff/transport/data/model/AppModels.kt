@@ -27,6 +27,14 @@ enum class RootTransportProtocol(val label: String) {
 }
 
 /**
+ * 远程文件夹挂载方式
+ */
+enum class RemoteMountMode(val label: String) {
+    SAF("SAF"),
+    FUSE("FUSE")
+}
+
+/**
  * 文件名编码兼容选项
  */
 enum class FilenameEncoding(val charsetName: String, val label: String) {
@@ -97,7 +105,9 @@ data class AppSettings(
     val fixedIpAddress: String = "192.168.43.1",
     val fixedIpPort: Int = 2121,
     val fixedIpForwardPort21: Boolean = false,
-    val fixedIpProtocol: RootTransportProtocol = RootTransportProtocol.SMB
+    val fixedIpProtocol: RootTransportProtocol = RootTransportProtocol.SMB,
+    // 远程连接挂载方式（SAF / FUSE）
+    val remoteMountMode: RemoteMountMode = RemoteMountMode.SAF
 )
 
 /**
@@ -248,4 +258,17 @@ data class RemoteEntry(
     val isDirectory: Boolean,
     val size: Long = 0L,
     val lastModified: Long = 0L
+)
+
+/**
+ * 已挂载的远端文件夹记录（供 SAF DocumentsProvider 与 FUSE 管理共用）
+ */
+@Serializable
+data class RemoteMountRecord(
+    val id: String,
+    val connectionId: String,
+    val remotePath: String,
+    val displayName: String,
+    val localTargetDir: String,
+    val mode: RemoteMountMode
 )

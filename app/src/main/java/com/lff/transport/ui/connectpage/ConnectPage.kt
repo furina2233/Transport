@@ -1,9 +1,12 @@
 package com.lff.transport.ui.connectpage
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,13 +31,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Folder
@@ -57,6 +66,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,29 +77,43 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.lff.transport.core.client.RemoteFileClient
+import com.lff.transport.core.client.RemoteMountManager
+import com.lff.transport.core.vfs.ClipboardCopyItem
+import com.lff.transport.core.vfs.ClipboardFileHelper
 import com.lff.transport.core.vfs.QuickAccessHelper
+import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
 import com.lff.transport.data.model.RemoteConnection
 import com.lff.transport.data.model.RemoteEntry
 import com.lff.transport.data.model.RemoteProtocol
+import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.repository.RemoteConnectionRepository
 import com.lff.transport.ui.components.DirectoryPathBar
 import com.lff.transport.ui.components.FileTreeItemCard
 import com.lff.transport.ui.components.ReversePullToRefreshBox
 import com.lff.transport.ui.components.formatReadableFileSize
+import com.lff.transport.ui.configpage.BuiltInDirectoryPickerDialog
+import com.lff.transport.ui.configpage.DirectoryPickerMode
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 private enum class ConnectionStatus(val label: String, val sortRank: Int) {
     CONNECTED("已连接", 0),
@@ -99,16 +123,20 @@ private enum class ConnectionStatus(val label: String, val sortRank: Int) {
 
 /**
  * 连接页：管理手动添加的局域网 SMB/FTP 连接（已连接在前，未连接在后），
- * 支持长按弹出右键菜单调整配置、重命名与删除，点击后复用目录树组件浏览远端文件。
+ * 支持长按弹出右键菜单调整配置、重命名与删除，点击后复用目录树组件浏览远端文件，
+ * 并在远端目录树内提供与配置页一致的长按多选覆盖菜单栏（移除按钮替换为挂载）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectPage(
+    settings: AppSettings,
     connections: List<RemoteConnection>,
     connectionRepository: RemoteConnectionRepository,
+    onSelectionBottomBarChanged: ((@Composable () -> Unit)?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     // 当前各连接的在线状态映射
@@ -124,6 +152,32 @@ fun ConnectPage(
     var isLoadingRemote by remember { mutableStateOf(false) }
     var remoteRefreshTick by remember { mutableIntStateOf(0) }
 
+    // 远端目录树多选状态
+    var selectedRemotePaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isRemoteSelectionMode = activeConnection != null && selectedRemotePaths.isNotEmpty()
+    val selectedRemoteEntries = remember(remoteEntries, selectedRemotePaths) {
+        remoteEntries.filter { it.fullPath in selectedRemotePaths }
+    }
+    val allRemoteSelected = remoteEntries.isNotEmpty() && selectedRemotePaths.size == remoteEntries.size
+
+    // 前台监听系统剪贴板，判断是否允许粘贴上传
+    var hasClipboardFile by remember { mutableStateOf(false) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
+            val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
+            }
+            cm?.addPrimaryClipChangedListener(listener)
+            try {
+                awaitCancellation()
+            } finally {
+                cm?.removePrimaryClipChangedListener(listener)
+            }
+        }
+    }
+
     // 弹窗状态
     var showAddDialog by remember { mutableStateOf(false) }
     var editingConnection by remember { mutableStateOf<RemoteConnection?>(null) }
@@ -131,9 +185,19 @@ fun ConnectPage(
     var deletingConnection by remember { mutableStateOf<RemoteConnection?>(null) }
     var showNewRemoteFolderDialog by remember { mutableStateOf(false) }
     var renamingRemoteEntry by remember { mutableStateOf<RemoteEntry?>(null) }
-    var deletingRemoteEntry by remember { mutableStateOf<RemoteEntry?>(null) }
+    var showDeleteRemoteDialog by remember { mutableStateOf(false) }
+    var showMoveRemoteDialog by remember { mutableStateOf(false) }
+    var downloadingRemoteEntry by remember { mutableStateOf<RemoteEntry?>(null) }
+    var mountTargetEntry by remember { mutableStateOf<RemoteEntry?>(null) }
+    var mountPickerInitialPath by remember { mutableStateOf<String?>(null) }
+    var mountResultAlert by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    // 同步连接列表变更（若当前打开的连接被删或编辑，及时更新）
+    // 切换连接或目录时清空多选
+    LaunchedEffect(activeConnection, remotePath) {
+        selectedRemotePaths = emptySet()
+    }
+
+    // 同步连接列表变更
     LaunchedEffect(connections) {
         val currentIds = connections.map { it.id }.toSet()
         statusMap.keys.toList().forEach { id ->
@@ -144,6 +208,7 @@ fun ConnectPage(
             if (updated == null) {
                 activeConnection = null
                 remotePath = "/"
+                selectedRemotePaths = emptySet()
             } else if (updated != active) {
                 activeConnection = updated
                 remoteRefreshTick += 1
@@ -208,17 +273,120 @@ fun ConnectPage(
         }
     }
 
-    // 返回键：在远端目录树中逐级返回，根目录返回连接列表
-    BackHandler(enabled = activeConnection != null) {
-        if (remotePath != "/") {
-            val trimmed = remotePath.trimEnd('/')
-            val idx = trimmed.lastIndexOf('/')
-            remotePath = if (idx <= 0) "/" else trimmed.substring(0, idx)
+    // 自动判断远端多选菜单各按钮的可用状态
+    val canCopy = selectedRemoteEntries.isNotEmpty() && selectedRemoteEntries.all { !it.isDirectory }
+    val canPaste = hasClipboardFile
+    val canMove = selectedRemoteEntries.isNotEmpty()
+    val canRename = selectedRemoteEntries.size == 1
+    val canMount = selectedRemoteEntries.size == 1 && selectedRemoteEntries.first().isDirectory
+    val canDelete = selectedRemoteEntries.isNotEmpty()
+
+    // 多选状态下向 MainActivity 注册覆盖在底部 Tab 栏之上的下方功能栏（与配置页样式、高度完全一致）
+    LaunchedEffect(
+        isRemoteSelectionMode,
+        canCopy,
+        canPaste,
+        canMove,
+        canRename,
+        canMount,
+        canDelete,
+        selectedRemoteEntries,
+        activeConnection
+    ) {
+        val conn = activeConnection
+        if (!isRemoteSelectionMode || conn == null) {
+            onSelectionBottomBarChanged(null)
         } else {
-            activeConnection = null
-            remotePath = "/"
-            remoteEntries = emptyList()
-            remoteError = null
+            onSelectionBottomBarChanged {
+                RemoteSelectionBottomActionBar(
+                    canCopy = canCopy,
+                    canPaste = canPaste,
+                    canMove = canMove,
+                    canRename = canRename,
+                    canMount = canMount,
+                    canDelete = canDelete,
+                    onCopy = {
+                        val filesToCopy = selectedRemoteEntries.filter { !it.isDirectory }
+                        if (filesToCopy.isEmpty()) return@RemoteSelectionBottomActionBar
+                        scope.launch {
+                            Toast.makeText(context, "正在复制到剪贴板...", Toast.LENGTH_SHORT).show()
+                            val cacheDir = File(context.cacheDir, "remote_clipboard").apply { mkdirs() }
+                            val copyItems = mutableListOf<ClipboardCopyItem>()
+                            for (entry in filesToCopy) {
+                                RemoteFileClient.downloadFile(conn, entry, cacheDir).onSuccess { f ->
+                                    copyItems += ClipboardCopyItem.RealFileOrDirItem(f)
+                                }
+                            }
+                            if (copyItems.isNotEmpty()) {
+                                ClipboardFileHelper.copyToSystemClipboard(context, copyItems)
+                                    .onSuccess { count ->
+                                        hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
+                                        selectedRemotePaths = emptySet()
+                                        Toast.makeText(context, "已复制 $count 个文件到系统剪贴板", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "复制失败", Toast.LENGTH_SHORT).show()
+                                    }
+                            } else {
+                                Toast.makeText(context, "拉取远端文件失败", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onPaste = {
+                        scope.launch {
+                            val localFiles = ClipboardFileHelper.extractLocalFilesFromClipboard(context)
+                            if (localFiles.isEmpty()) {
+                                Toast.makeText(context, "剪贴板中没有可上传的本地文件", Toast.LENGTH_SHORT).show()
+                                return@launch
+                            }
+                            Toast.makeText(context, "正在上传 ${localFiles.size} 个文件...", Toast.LENGTH_SHORT).show()
+                            var uploaded = 0
+                            for (file in localFiles) {
+                                if (RemoteFileClient.uploadFile(conn, file, remotePath).isSuccess) {
+                                    uploaded++
+                                }
+                            }
+                            selectedRemotePaths = emptySet()
+                            remoteRefreshTick += 1
+                            Toast.makeText(context, "已粘贴上传 $uploaded 个文件", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onMove = { showMoveRemoteDialog = true },
+                    onRename = { renamingRemoteEntry = selectedRemoteEntries.firstOrNull() },
+                    onMount = {
+                        val folder = selectedRemoteEntries.firstOrNull { it.isDirectory } ?: return@RemoteSelectionBottomActionBar
+                        scope.launch {
+                            val quickAccessDir = QuickAccessHelper.ensurePhysicalDirectory().getOrNull()
+                            mountPickerInitialPath = quickAccessDir?.absolutePath ?: QuickAccessHelper.QUICK_ACCESS_PATH
+                            mountTargetEntry = folder
+                        }
+                    },
+                    onDelete = { showDeleteRemoteDialog = true }
+                )
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onSelectionBottomBarChanged(null) }
+    }
+
+    // 返回键：多选态先退出多选，再逐级返回远端目录，根目录返回连接列表
+    BackHandler(enabled = activeConnection != null) {
+        when {
+            isRemoteSelectionMode -> selectedRemotePaths = emptySet()
+            remotePath != "/" -> {
+                val trimmed = remotePath.trimEnd('/')
+                val idx = trimmed.lastIndexOf('/')
+                remotePath = if (idx <= 0) "/" else trimmed.substring(0, idx)
+            }
+
+            else -> {
+                activeConnection = null
+                remotePath = "/"
+                remoteEntries = emptyList()
+                remoteError = null
+            }
         }
     }
 
@@ -318,43 +486,79 @@ fun ConnectPage(
                 }
             }
         } else {
-            // ==================== 2. 远端目录树浏览视图（复用目录树组件） ====================
-            TopAppBar(
-                title = {
-                    Text(
-                        text = currentConn.name,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                windowInsets = WindowInsets(0),
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                ),
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            activeConnection = null
-                            remotePath = "/"
-                            remoteEntries = emptyList()
-                            remoteError = null
+            // ==================== 2. 远端目录树浏览视图（复用目录树组件与长按覆盖菜单栏） ====================
+            Box(modifier = Modifier.fillMaxWidth()) {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = currentConn.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    windowInsets = WindowInsets(0),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                activeConnection = null
+                                remotePath = "/"
+                                remoteEntries = emptyList()
+                                remoteError = null
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "返回连接列表"
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "返回连接列表"
-                        )
+                    },
+                    actions = {
+                        IconButton(onClick = { showNewRemoteFolderDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.CreateNewFolder,
+                                contentDescription = "新建远端文件夹"
+                            )
+                        }
                     }
-                },
-                actions = {
-                    IconButton(onClick = { showNewRemoteFolderDialog = true }) {
-                        Icon(
-                            imageVector = Icons.Outlined.CreateNewFolder,
-                            contentDescription = "新建远端文件夹"
-                        )
-                    }
+                )
+
+                // 长按多选时直接覆盖在顶部栏之上的上方功能栏（左侧叉号 + 右侧全选）
+                if (isRemoteSelectionMode) {
+                    TopAppBar(
+                        windowInsets = WindowInsets(0),
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer
+                        ),
+                        navigationIcon = {
+                            IconButton(onClick = { selectedRemotePaths = emptySet() }) {
+                                Icon(imageVector = Icons.Default.Close, contentDescription = "退出多选")
+                            }
+                        },
+                        title = {
+                            Text(
+                                text = "已选 ${selectedRemotePaths.size} 项",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        },
+                        actions = {
+                            TextButton(
+                                onClick = {
+                                    selectedRemotePaths = if (allRemoteSelected) {
+                                        emptySet()
+                                    } else {
+                                        remoteEntries.map { it.fullPath }.toSet()
+                                    }
+                                }
+                            ) {
+                                Text(if (allRemoteSelected) "取消全选" else "全选")
+                            }
+                        }
+                    )
                 }
-            )
+            }
 
             val fullDisplayPath = "${currentConn.displayAddress()}$remotePath"
             DirectoryPathBar(
@@ -369,7 +573,10 @@ fun ConnectPage(
 
             ReversePullToRefreshBox(
                 isRefreshing = isLoadingRemote,
-                onRefresh = { remoteRefreshTick += 1 },
+                onRefresh = {
+                    hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
+                    remoteRefreshTick += 1
+                },
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (remoteError != null) {
@@ -431,104 +638,132 @@ fun ConnectPage(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(remoteEntries, key = { it.fullPath }) { entry ->
-                            var showEntryMenu by remember { mutableStateOf(false) }
-                            Box {
-                                FileTreeItemCard(
-                                    name = entry.name,
-                                    subtitle = if (!entry.isDirectory) formatReadableFileSize(entry.size) else null,
-                                    icon = if (entry.isDirectory) {
-                                        Icons.Rounded.Folder
-                                    } else {
-                                        Icons.AutoMirrored.Outlined.InsertDriveFile
-                                    },
-                                    iconTint = if (entry.isDirectory) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    showChevron = entry.isDirectory,
-                                    onClick = {
-                                        if (entry.isDirectory) {
-                                            remotePath = entry.fullPath
+                            val isSelected = entry.fullPath in selectedRemotePaths
+                            FileTreeItemCard(
+                                name = entry.name,
+                                subtitle = if (!entry.isDirectory) formatReadableFileSize(entry.size) else null,
+                                icon = if (entry.isDirectory) {
+                                    Icons.Rounded.Folder
+                                } else {
+                                    Icons.AutoMirrored.Outlined.InsertDriveFile
+                                },
+                                iconTint = if (entry.isDirectory) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                showChevron = entry.isDirectory && !isRemoteSelectionMode,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (isRemoteSelectionMode) {
+                                        selectedRemotePaths = if (isSelected) {
+                                            selectedRemotePaths - entry.fullPath
                                         } else {
-                                            showEntryMenu = true
+                                            selectedRemotePaths + entry.fullPath
                                         }
-                                    },
-                                    onLongClick = { showEntryMenu = true }
-                                )
-
-                                DropdownMenu(
-                                    expanded = showEntryMenu,
-                                    onDismissRequest = { showEntryMenu = false }
-                                ) {
-                                    if (!entry.isDirectory) {
-                                        DropdownMenuItem(
-                                            text = { Text("下载到本机 Transport") },
-                                            leadingIcon = {
-                                                Icon(Icons.Outlined.Download, contentDescription = null)
-                                            },
-                                            onClick = {
-                                                showEntryMenu = false
-                                                scope.launch {
-                                                    val destDir = QuickAccessHelper.ensurePhysicalDirectory()
-                                                        .getOrElse {
-                                                            Toast.makeText(
-                                                                context,
-                                                                "无法创建下载目录: ${it.message}",
-                                                                Toast.LENGTH_LONG
-                                                            ).show()
-                                                            return@launch
-                                                        }
-                                                    Toast.makeText(context, "正在下载 ${entry.name}...", Toast.LENGTH_SHORT).show()
-                                                    RemoteFileClient.downloadFile(currentConn, entry, destDir)
-                                                        .onSuccess { saved ->
-                                                            Toast.makeText(
-                                                                context,
-                                                                "已下载到 ${saved.absolutePath}",
-                                                                Toast.LENGTH_LONG
-                                                            ).show()
-                                                        }
-                                                        .onFailure { err ->
-                                                            Toast.makeText(
-                                                                context,
-                                                                "下载失败: ${err.message}",
-                                                                Toast.LENGTH_LONG
-                                                            ).show()
-                                                        }
-                                                }
-                                            }
-                                        )
+                                    } else if (entry.isDirectory) {
+                                        remotePath = entry.fullPath
+                                    } else {
+                                        downloadingRemoteEntry = entry
                                     }
-                                    DropdownMenuItem(
-                                        text = { Text("重命名") },
-                                        leadingIcon = {
-                                            Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null)
-                                        },
-                                        onClick = {
-                                            showEntryMenu = false
-                                            renamingRemoteEntry = entry
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("删除") },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Outlined.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error
-                                            )
-                                        },
-                                        onClick = {
-                                            showEntryMenu = false
-                                            deletingRemoteEntry = entry
-                                        }
-                                    )
+                                },
+                                onLongClick = {
+                                    selectedRemotePaths = if (isSelected) {
+                                        selectedRemotePaths - entry.fullPath
+                                    } else {
+                                        selectedRemotePaths + entry.fullPath
+                                    }
                                 }
-                            }
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+
+    // ==================== 弹窗：挂载目标目录选择（默认打开快速访问文件夹） ====================
+    mountTargetEntry?.let { entry ->
+        val conn = activeConnection
+        if (conn != null) {
+            BuiltInDirectoryPickerDialog(
+                mode = DirectoryPickerMode.MOUNT_TARGET,
+                allowAllPartitions = settings.runMode == RunMode.ROOT && settings.allowAllPartitions,
+                initialPath = mountPickerInitialPath ?: QuickAccessHelper.QUICK_ACCESS_PATH,
+                onDismiss = { mountTargetEntry = null },
+                onConfirmPaths = { chosen ->
+                    val targetLocalDir = chosen.firstOrNull()
+                    mountTargetEntry = null
+                    selectedRemotePaths = emptySet()
+                    if (targetLocalDir.isNullOrBlank()) return@BuiltInDirectoryPickerDialog
+                    scope.launch {
+                        RemoteMountManager.mountRemoteFolder(
+                            context = context,
+                            mode = settings.remoteMountMode,
+                            connection = conn,
+                            entry = entry,
+                            localTargetParentDir = targetLocalDir
+                        ).onSuccess { msg ->
+                            mountResultAlert = "挂载成功（${settings.remoteMountMode.label}）" to msg
+                        }.onFailure { err ->
+                            mountResultAlert = "挂载失败" to (err.message ?: "无法完成挂载，请检查设置")
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    mountResultAlert?.let { (title, message) ->
+        AlertDialog(
+            onDismissRequest = { mountResultAlert = null },
+            title = { Text(title) },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { mountResultAlert = null }) {
+                    Text("确定")
+                }
+            }
+        )
+    }
+
+    // ==================== 弹窗：单点远端文件快速下载 ====================
+    downloadingRemoteEntry?.let { entry ->
+        val conn = activeConnection
+        if (conn != null) {
+            AlertDialog(
+                onDismissRequest = { downloadingRemoteEntry = null },
+                title = { Text("下载文件") },
+                text = { Text("将“${entry.name}”（${formatReadableFileSize(entry.size)}）下载到本机快速访问目录 Transport？") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            downloadingRemoteEntry = null
+                            scope.launch {
+                                val destDir = QuickAccessHelper.ensurePhysicalDirectory().getOrElse {
+                                    Toast.makeText(context, "无法创建下载目录: ${it.message}", Toast.LENGTH_LONG).show()
+                                    return@launch
+                                }
+                                Toast.makeText(context, "正在下载 ${entry.name}...", Toast.LENGTH_SHORT).show()
+                                RemoteFileClient.downloadFile(conn, entry, destDir)
+                                    .onSuccess { saved ->
+                                        Toast.makeText(context, "已下载到 ${saved.absolutePath}", Toast.LENGTH_LONG).show()
+                                    }
+                                    .onFailure { err ->
+                                        Toast.makeText(context, "下载失败: ${err.message}", Toast.LENGTH_LONG).show()
+                                    }
+                            }
+                        }
+                    ) {
+                        Text("下载")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { downloadingRemoteEntry = null }) {
+                        Text("取消")
+                    }
+                }
+            )
         }
     }
 
@@ -674,6 +909,52 @@ fun ConnectPage(
         )
     }
 
+    // ==================== 弹窗：移动远端条目 ====================
+    if (showMoveRemoteDialog && activeConnection != null) {
+        val conn = activeConnection!!
+        var targetDirText by remember(remotePath) { mutableStateOf(remotePath) }
+        AlertDialog(
+            onDismissRequest = { showMoveRemoteDialog = false },
+            title = { Text("移动到远端目录") },
+            text = {
+                OutlinedTextField(
+                    value = targetDirText,
+                    onValueChange = { targetDirText = it },
+                    label = { Text("目标远端目录路径（如 / 或 /Docs）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val dst = targetDirText.trim().ifBlank { "/" }
+                        val itemsToMove = selectedRemoteEntries.toList()
+                        showMoveRemoteDialog = false
+                        selectedRemotePaths = emptySet()
+                        scope.launch {
+                            var moved = 0
+                            for (entry in itemsToMove) {
+                                if (RemoteFileClient.moveEntry(conn, entry, dst).isSuccess) {
+                                    moved++
+                                }
+                            }
+                            remoteRefreshTick += 1
+                            Toast.makeText(context, "已移动 $moved 项到 $dst", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("移动")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMoveRemoteDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
     // ==================== 弹窗：重命名远端条目 ====================
     renamingRemoteEntry?.let { entry ->
         val conn = activeConnection
@@ -700,6 +981,7 @@ fun ConnectPage(
                                 return@TextButton
                             }
                             renamingRemoteEntry = null
+                            selectedRemotePaths = emptySet()
                             scope.launch {
                                 RemoteFileClient.renameEntry(conn, entry, clean)
                                     .onSuccess {
@@ -724,40 +1006,157 @@ fun ConnectPage(
         }
     }
 
-    // ==================== 弹窗：删除远端条目 ====================
-    deletingRemoteEntry?.let { entry ->
-        val conn = activeConnection
-        if (conn != null) {
-            AlertDialog(
-                onDismissRequest = { deletingRemoteEntry = null },
-                title = { Text("确认删除") },
-                text = { Text("确定要从远端删除“${entry.name}”吗？此操作不可撤销。") },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            deletingRemoteEntry = null
-                            scope.launch {
-                                RemoteFileClient.deleteEntry(conn, entry)
-                                    .onSuccess {
-                                        remoteRefreshTick += 1
-                                        Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
-                                    }
-                                    .onFailure { err ->
-                                        Toast.makeText(context, err.message ?: "删除失败", Toast.LENGTH_LONG).show()
-                                    }
+    // ==================== 弹窗：批量删除远端条目 ====================
+    if (showDeleteRemoteDialog && activeConnection != null) {
+        val conn = activeConnection!!
+        val itemsToDelete = selectedRemoteEntries.toList()
+        AlertDialog(
+            onDismissRequest = { showDeleteRemoteDialog = false },
+            title = { Text("确认删除") },
+            text = { Text("确定要从远端删除选中的 ${itemsToDelete.size} 项吗？此操作不可撤销。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteRemoteDialog = false
+                        selectedRemotePaths = emptySet()
+                        scope.launch {
+                            var deleted = 0
+                            for (entry in itemsToDelete) {
+                                if (RemoteFileClient.deleteEntry(conn, entry).isSuccess) {
+                                    deleted++
+                                }
                             }
+                            remoteRefreshTick += 1
+                            Toast.makeText(context, "已删除 $deleted 项", Toast.LENGTH_SHORT).show()
                         }
-                    ) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
                     }
-                },
-                dismissButton = {
-                    TextButton(onClick = { deletingRemoteEntry = null }) {
-                        Text("取消")
-                    }
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
                 }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteRemoteDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+/**
+ * 远端目录树长按多选下方操作栏：样式与高度与配置页保持一致，“移除”替换为“挂载”
+ */
+@Composable
+private fun RemoteSelectionBottomActionBar(
+    canCopy: Boolean,
+    canPaste: Boolean,
+    canMove: Boolean,
+    canRename: Boolean,
+    canMount: Boolean,
+    canDelete: Boolean,
+    onCopy: () -> Unit,
+    onPaste: () -> Unit,
+    onMove: () -> Unit,
+    onRename: () -> Unit,
+    onMount: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(80.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            RemoteBottomActionItem(
+                icon = Icons.Outlined.ContentCopy,
+                label = "复制",
+                enabled = canCopy,
+                onClick = onCopy,
+                modifier = Modifier.weight(1f)
+            )
+            RemoteBottomActionItem(
+                icon = Icons.Outlined.ContentPaste,
+                label = "粘贴",
+                enabled = canPaste,
+                onClick = onPaste,
+                modifier = Modifier.weight(1f)
+            )
+            RemoteBottomActionItem(
+                icon = Icons.AutoMirrored.Filled.DriveFileMove,
+                label = "移动",
+                enabled = canMove,
+                onClick = onMove,
+                modifier = Modifier.weight(1f)
+            )
+            RemoteBottomActionItem(
+                icon = Icons.Outlined.DriveFileRenameOutline,
+                label = "重命名",
+                enabled = canRename,
+                onClick = onRename,
+                modifier = Modifier.weight(1f)
+            )
+            RemoteBottomActionItem(
+                icon = Icons.Outlined.DriveFolderUpload,
+                label = "挂载",
+                enabled = canMount,
+                onClick = onMount,
+                modifier = Modifier.weight(1f)
+            )
+            RemoteBottomActionItem(
+                icon = Icons.Outlined.DeleteForever,
+                label = "删除",
+                enabled = canDelete,
+                isDestructive = true,
+                onClick = onDelete,
+                modifier = Modifier.weight(1f)
             )
         }
+    }
+}
+
+@Composable
+private fun RemoteBottomActionItem(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isDestructive: Boolean = false
+) {
+    val contentColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+        isDestructive -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Column(
+        modifier = modifier
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 8.dp)
+            .alpha(if (enabled) 1f else 0.55f),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            maxLines = 1
+        )
     }
 }
 
@@ -1111,7 +1510,7 @@ private fun ConnectionConfigDialog(
                             username = username.trim(),
                             password = password,
                             encoding = encoding
-                        )
+                        ).normalized()
                     )
                 }
             ) {

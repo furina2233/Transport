@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
+import com.lff.transport.data.model.RemoteMountMode
 import com.lff.transport.data.model.RootMappingMode
 import com.lff.transport.data.model.RootTransportProtocol
 import com.lff.transport.data.model.RunMode
@@ -52,6 +53,7 @@ class SettingsRepository(private val context: Context) {
         val FIXED_IP_PORT = intPreferencesKey("fixed_ip_port")
         val FIXED_IP_FORWARD_PORT_21 = booleanPreferencesKey("fixed_ip_forward_port_21")
         val FIXED_IP_PROTOCOL = stringPreferencesKey("fixed_ip_protocol")
+        val REMOTE_MOUNT_MODE = stringPreferencesKey("remote_mount_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -92,7 +94,10 @@ class SettingsRepository(private val context: Context) {
             fixedIpForwardPort21 = prefs[Keys.FIXED_IP_FORWARD_PORT_21] ?: false,
             fixedIpProtocol = prefs[Keys.FIXED_IP_PROTOCOL]?.let {
                 runCatching { RootTransportProtocol.valueOf(it) }.getOrNull()
-            } ?: RootTransportProtocol.SMB
+            } ?: RootTransportProtocol.SMB,
+            remoteMountMode = prefs[Keys.REMOTE_MOUNT_MODE]?.let {
+                runCatching { RemoteMountMode.valueOf(it) }.getOrNull()
+            } ?: RemoteMountMode.SAF
         )
     }
 
@@ -187,5 +192,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateAllowAllPartitions(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.ALLOW_ALL_PARTITIONS] = enabled }
+    }
+
+    suspend fun updateRemoteMountMode(mode: RemoteMountMode) {
+        context.settingsDataStore.edit { it[Keys.REMOTE_MOUNT_MODE] = mode.name }
     }
 }

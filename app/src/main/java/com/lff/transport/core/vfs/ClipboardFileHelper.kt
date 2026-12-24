@@ -108,6 +108,43 @@ object ClipboardFileHelper {
     }
 
     /**
+     * 从系统剪贴板提取可上传到远端的本地文件列表（外部 content:// URI 会先缓存到临时目录）
+     */
+    suspend fun extractLocalFilesFromClipboard(context: Context): List<File> = withContext(Dispatchers.IO) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@withContext emptyList()
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return@withContext emptyList()
+        val cacheDir = File(context.cacheDir, "remote_upload_tmp").apply { mkdirs() }
+        val result = mutableListOf<File>()
+        for (i in 0 until clip.itemCount) {
+            val uri = clip.getItemAt(i)?.uri ?: continue
+            if (!isSupportedFileOrFolderUri(context, uri)) continue
+            if (uri.authority == INTERNAL_AUTHORITY && uri.pathSegments.firstOrNull() == PATH_REAL_DIR) {
+                val rawPath = uri.getQueryParameter("path") ?: continue
+                val f = File(rawPath)
+                if (f.exists() && f.isFile) result += f
+            } else if (uri.authority != INTERNAL_AUTHORITY) {
+                val local = resolveLocalFileFromUri(context, uri)
+                if (local != null && local.exists() && local.isFile) {
+                    result += local
+                } else {
+                    val name = resolveDisplayName(context, uri)
+                    val tmp = resolveUniqueFile(cacheDir, name)
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(tmp).use { out ->
+                                input.copyTo(out, bufferSize = 64 * 1024)
+                                out.flush()
+                            }
+                        }
+                        if (tmp.exists() && tmp.isFile) result += tmp
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /**
      * 将系统剪贴板最新内容粘贴到当前配置页位置：
      * - 若 targetRealDir != null：将文件/文件夹复制到该真实目录中
      * - 若 targetRealDir == null：在当前虚拟目录（targetVirtualDirId）中粘贴虚拟文件夹或添加映射文件夹
