@@ -144,3 +144,53 @@ data class ServiceRuntimeState(
     val activeClientCount: Int = 0,
     val statusMessage: String = ""
 )
+
+/**
+ * 远程网络连接的传输协议类型
+ */
+@Serializable
+enum class RemoteProtocol(val label: String, val defaultPort: Int) {
+    SMB("SMB", 445),
+    FTP("FTP", 2121)
+}
+
+/**
+ * 用户在“连接”页保存的远程网络连接配置
+ */
+@Serializable
+data class RemoteConnection(
+    val id: String,
+    val name: String,
+    val protocol: RemoteProtocol = RemoteProtocol.SMB,
+    val host: String,
+    val port: Int = 445,
+    val shareName: String = "",
+    val anonymous: Boolean = true,
+    val username: String = "",
+    val password: String = "",
+    val encoding: FilenameEncoding = FilenameEncoding.UTF_8
+) {
+    fun displayAddress(): String = when (protocol) {
+        RemoteProtocol.SMB -> {
+            val cleanShare = shareName.trim().trim('/', '\\')
+            val portPart = if (port == 445) "" else ":$port"
+            if (cleanShare.isNotEmpty()) "\\\\$host$portPart\\$cleanShare" else "\\\\$host$portPart"
+        }
+
+        RemoteProtocol.FTP -> {
+            val portPart = if (port == 21) "" else ":$port"
+            "ftp://$host$portPart"
+        }
+    }
+}
+
+/**
+ * 远程目录树中的单个文件或文件夹条目
+ */
+data class RemoteEntry(
+    val name: String,
+    val fullPath: String,
+    val isDirectory: Boolean,
+    val size: Long = 0L,
+    val lastModified: Long = 0L
+)

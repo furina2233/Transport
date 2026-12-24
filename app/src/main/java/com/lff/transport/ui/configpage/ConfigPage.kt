@@ -7,17 +7,10 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,10 +27,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
@@ -55,7 +46,6 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -69,9 +59,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -85,7 +72,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +94,8 @@ import com.lff.transport.data.model.ServiceRuntimeState
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
 import com.lff.transport.data.repository.VirtualTreeRepository
+import com.lff.transport.ui.components.DirectoryPathBar
+import com.lff.transport.ui.components.ReversePullToRefreshBox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -680,94 +668,20 @@ fun ConfigPage(
             }
         }
 
-        // 路径栏
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (canNavigateUp) {
-                    IconButton(
-                        onClick = navigateUp,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "返回上一级",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
-                Text(
-                    text = "$addressPrefix$currentFullVirtualPath",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
-            }
-        }
+        // 复用统一目录树路径栏
+        DirectoryPathBar(
+            fullPath = "$addressPrefix$currentFullVirtualPath",
+            canNavigateUp = canNavigateUp,
+            onNavigateUp = navigateUp
+        )
 
-        // 文件与文件夹列表（支持用户下拉刷新最新目录树，松手后指示器图案反方向旋转）
-        val pullToRefreshState = rememberPullToRefreshState()
-        PullToRefreshBox(
-            state = pullToRefreshState,
+        // 复用统一下拉刷新容器（松手后指示器图案反方向旋转）
+        ReversePullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = {
                 isRefreshing = true
                 hasClipboardFile = ClipboardFileHelper.hasPasteableFileOrFolder(context)
                 refreshTick += 1
-            },
-            indicator = {
-                PullToRefreshDefaults.IndicatorBox(
-                    state = pullToRefreshState,
-                    isRefreshing = isRefreshing,
-                    modifier = Modifier.align(Alignment.TopCenter),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    if (isRefreshing) {
-                        val infiniteTransition = rememberInfiniteTransition(label = "reverse_refresh_spin")
-                        val reverseAngle by infiniteTransition.animateFloat(
-                            initialValue = 0f,
-                            targetValue = -360f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(durationMillis = 650, easing = LinearEasing),
-                                repeatMode = RepeatMode.Restart
-                            ),
-                            label = "reverse_refresh_angle"
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "正在刷新",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .graphicsLayer { rotationZ = reverseAngle }
-                        )
-                    } else {
-                        val fraction = pullToRefreshState.distanceFraction.coerceIn(0f, 1.5f)
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "下拉刷新",
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = fraction.coerceIn(0.25f, 1f)),
-                            modifier = Modifier
-                                .size(22.dp)
-                                .graphicsLayer { rotationZ = fraction * 270f }
-                        )
-                    }
-                }
             },
             modifier = Modifier.fillMaxSize()
         ) {

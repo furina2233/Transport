@@ -21,9 +21,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -60,10 +62,12 @@ import com.lff.transport.core.server.SmbRootEngine
 import com.lff.transport.core.vfs.QuickAccessHelper
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.RunMode
+import com.lff.transport.data.repository.RemoteConnectionRepository
 import com.lff.transport.data.repository.SettingsRepository
 import com.lff.transport.data.repository.VirtualTreeRepository
 import com.lff.transport.service.TransportServiceController
 import com.lff.transport.ui.configpage.ConfigPage
+import com.lff.transport.ui.connectpage.ConnectPage
 import com.lff.transport.ui.homepage.HomePage
 import com.lff.transport.ui.licensepage.LicensePage
 import com.lff.transport.ui.logpage.LogPage
@@ -77,6 +81,7 @@ private enum class MainTab(
     val unselectedIcon: ImageVector
 ) {
     HOME("home", "主页", Icons.Rounded.Home, Icons.Outlined.Home),
+    CONNECT("connect", "连接", Icons.Rounded.Lan, Icons.Outlined.Lan),
     CONFIG("config", "配置", Icons.Rounded.FolderCopy, Icons.Outlined.FolderCopy),
     SETTINGS("settings", "设置", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
@@ -152,6 +157,7 @@ private fun TransportAppRoot(
 
     val settingsRepo = remember { SettingsRepository(context.applicationContext) }
     val treeRepo = remember { VirtualTreeRepository(context.applicationContext) }
+    val connectionRepo = remember { RemoteConnectionRepository(context.applicationContext) }
 
     val settings by settingsRepo.settingsFlow.collectAsStateWithLifecycle(
         initialValue = AppSettings(),
@@ -159,6 +165,10 @@ private fun TransportAppRoot(
     )
     // 仅在应用处于前台时监听虚拟目录树变更并触发配置页列表热更新
     val nodes by treeRepo.nodesFlow.collectAsStateWithLifecycle(
+        initialValue = emptyList(),
+        minActiveState = Lifecycle.State.STARTED
+    )
+    val remoteConnections by connectionRepo.connectionsFlow.collectAsStateWithLifecycle(
         initialValue = emptyList(),
         minActiveState = Lifecycle.State.STARTED
     )
@@ -272,6 +282,12 @@ private fun TransportAppRoot(
                         HomePage(
                             runtimeState = runtimeState,
                             settings = settings
+                        )
+                    }
+                    composable(MainTab.CONNECT.route) {
+                        ConnectPage(
+                            connections = remoteConnections,
+                            connectionRepository = connectionRepo
                         )
                     }
                     composable(MainTab.CONFIG.route) {

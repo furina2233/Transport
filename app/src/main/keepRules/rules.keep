@@ -15,3 +15,9 @@
 # 保留 libsu 壳实现类
 -keep class com.topjohnwu.superuser.** { *; }
 -dontwarn com.topjohnwu.superuser.**
+
+# 保留 SMBJ 客户端反射与安全提供者相关类
+-keep class com.hierynomus.** { *; }
+-dontwarn com.hierynomus.**
+-dontwarn org.bouncycastle.**
+-dontwarn javax.naming.**

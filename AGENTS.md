@@ -12,7 +12,7 @@
 - `targetSdk` 固定对应 Android 16（API `36`），`minSdk` 为 `30`。
 
 ## 3. 代码结构与 UI 规范
-- `ui/` 下每个页面的子包名统一以 `page` 结尾（如 `homepage`、`configpage`、`settingspage`、`logpage`、`licensepage`）。
+- `ui/` 下每个页面的子包名统一以 `page` 结尾（如 `homepage`、`connectpage`、`configpage`、`settingspage`、`logpage`、`licensepage`）。
 - 采用 Jetpack Compose + Material 3 + Edge-to-Edge；内层页面 `TopAppBar` 在外层 `Scaffold` 已消费顶部状态栏时必须设置 `windowInsets = WindowInsets(0)`，避免双重状态栏留白。
 - 视觉延续柔和雾灰白画布 + 纯白大圆角卡片 + 低饱和雾钢蓝主题；应用图标保持平面风格、单圈圆点与经典浅蓝纸飞机轮廓；严禁使用深蓝紫、深蓝青色。
 - 设置页中所有“应用”与“保存”类按钮在当前配置未发生变更（无需应用）时必须处于禁用状态（`enabled = false`）。
