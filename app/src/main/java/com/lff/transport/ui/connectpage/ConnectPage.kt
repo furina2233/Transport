@@ -44,8 +44,10 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,6 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.lff.transport.core.client.RemoteFileClient
 import com.lff.transport.core.client.RemoteMountManager
@@ -99,6 +102,7 @@ import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
 import com.lff.transport.data.model.RemoteConnection
 import com.lff.transport.data.model.RemoteEntry
+import com.lff.transport.data.model.RemoteMountRecord
 import com.lff.transport.data.model.RemoteProtocol
 import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.repository.RemoteConnectionRepository
@@ -139,10 +143,18 @@ fun ConnectPage(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
-    // 当前各连接的在线状态映射
+    // 当前各连接的在线状态映射与手动关闭集合
     val statusMap = remember { mutableStateMapOf<String, ConnectionStatus>() }
+    var manuallyClosedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var probeTick by remember { mutableIntStateOf(0) }
     var isProbingAll by remember { mutableStateOf(false) }
+
+    // 已挂载的远端文件夹列表
+    val mountedFolders by RemoteMountManager.mountsFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        RemoteMountManager.refreshMounts(context)
+    }
+    var relocatingMount by remember { mutableStateOf<RemoteMountRecord?>(null) }
 
     // 当前已进入的远端连接及目录路径
     var activeConnection by remember { mutableStateOf<RemoteConnection?>(null) }
@@ -216,7 +228,7 @@ fun ConnectPage(
         }
     }
 
-    // 并发探测全部已保存连接的可用状态
+    // 并发探测全部已保存连接的可用状态（跳过用户手动关闭的连接）
     LaunchedEffect(connections, probeTick) {
         if (connections.isEmpty()) {
             isProbingAll = false
@@ -224,12 +236,16 @@ fun ConnectPage(
         }
         val startAt = System.currentTimeMillis()
         try {
-            connections.forEach { conn ->
+            val targets = connections.filterNot { it.id in manuallyClosedIds }
+            connections.filter { it.id in manuallyClosedIds }.forEach {
+                statusMap[it.id] = ConnectionStatus.DISCONNECTED
+            }
+            targets.forEach { conn ->
                 if (statusMap[conn.id] == null || probeTick > 0) {
                     statusMap[conn.id] = ConnectionStatus.CONNECTING
                 }
             }
-            val results = connections.map { conn ->
+            val results = targets.map { conn ->
                 async {
                     val ok = RemoteFileClient.testConnection(conn).isSuccess
                     conn.id to if (ok) ConnectionStatus.CONNECTED else ConnectionStatus.DISCONNECTED
@@ -419,51 +435,126 @@ fun ConnectPage(
             ReversePullToRefreshBox(
                 isRefreshing = isProbingAll,
                 onRefresh = {
+                    RemoteMountManager.refreshMounts(context)
                     isProbingAll = true
                     probeTick += 1
                 },
                 modifier = Modifier.fillMaxSize()
             ) {
-                if (sortedConnections.isEmpty()) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp)
-                    ) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillParentMaxSize()
-                                    .padding(horizontal = 32.dp),
-                                contentAlignment = Alignment.Center
+                // 挂载部分（上方）与连接部分（下方）共享同一个 LazyColumn 滚动视图
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // ==================== 上方：挂载部分 ====================
+                    item(key = "header_mounts") {
+                        Text(
+                            text = "挂载",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 2.dp)
+                        )
+                    }
+
+                    if (mountedFolders.isEmpty()) {
+                        item(key = "empty_mounts") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp
                             ) {
                                 Text(
-                                    text = "暂无网络连接，点击右上角“+”手动添加局域网中的 SMB 或 FTP 连接",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "暂无已挂载文件夹，进入远端目录树长按文件夹即可挂载",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                                 )
                             }
                         }
+                    } else {
+                        items(mountedFolders, key = { "mount:${it.id}" }) { mount ->
+                            MountItemRow(
+                                mount = mount,
+                                onClick = {
+                                    val targetConn = connections.firstOrNull { it.id == mount.connectionId }
+                                    if (targetConn == null) {
+                                        Toast.makeText(context, "对应的远端连接已删除", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        manuallyClosedIds = manuallyClosedIds - targetConn.id
+                                        activeConnection = targetConn
+                                        remotePath = mount.remotePath
+                                        remoteEntries = emptyList()
+                                        remoteError = null
+                                    }
+                                },
+                                onChangeLocation = { relocatingMount = mount },
+                                onUnmount = {
+                                    scope.launch {
+                                        RemoteMountManager.unmountRemoteFolder(context, mount)
+                                            .onSuccess {
+                                                Toast.makeText(context, "已卸载 ${mount.displayName}", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "卸载失败", Toast.LENGTH_LONG).show()
+                                            }
+                                    }
+                                }
+                            )
+                        }
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(sortedConnections, key = { it.id }) { conn ->
+
+                    // ==================== 下方：连接部分 ====================
+                    item(key = "header_connections") {
+                        Text(
+                            text = "连接",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp)
+                        )
+                    }
+
+                    if (sortedConnections.isEmpty()) {
+                        item(key = "empty_connections") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp
+                            ) {
+                                Text(
+                                    text = "暂无网络连接，点击右上角“+”手动添加局域网中的 SMB 或 FTP 连接",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        items(sortedConnections, key = { "conn:${it.id}" }) { conn ->
                             val status = statusMap[conn.id] ?: ConnectionStatus.DISCONNECTED
                             ConnectionItemRow(
                                 connection = conn,
                                 status = status,
                                 onClick = {
+                                    manuallyClosedIds = manuallyClosedIds - conn.id
                                     activeConnection = conn
                                     remotePath = "/"
                                     remoteEntries = emptyList()
                                     remoteError = null
                                 },
+                                onCloseConnection = {
+                                    manuallyClosedIds = manuallyClosedIds + conn.id
+                                    statusMap[conn.id] = ConnectionStatus.DISCONNECTED
+                                    Toast.makeText(context, "已关闭连接 ${conn.name}", Toast.LENGTH_SHORT).show()
+                                },
                                 onEditConfig = { editingConnection = conn },
                                 onRename = { renamingConnection = conn },
                                 onRetryProbe = {
+                                    manuallyClosedIds = manuallyClosedIds - conn.id
                                     scope.launch {
                                         statusMap[conn.id] = ConnectionStatus.CONNECTING
                                         val ok = RemoteFileClient.testConnection(conn).isSuccess
@@ -712,6 +803,35 @@ fun ConnectPage(
                 }
             )
         }
+    }
+
+    // ==================== 弹窗：修改已有挂载的本地位置 ====================
+    relocatingMount?.let { mount ->
+        val initialParent = File(mount.localTargetDir).parent ?: QuickAccessHelper.QUICK_ACCESS_PATH
+        BuiltInDirectoryPickerDialog(
+            mode = DirectoryPickerMode.MOUNT_TARGET,
+            allowAllPartitions = settings.runMode == RunMode.ROOT && settings.allowAllPartitions,
+            initialPath = initialParent,
+            onDismiss = { relocatingMount = null },
+            onConfirmPaths = { chosen ->
+                val newParent = chosen.firstOrNull()
+                relocatingMount = null
+                if (newParent.isNullOrBlank()) return@BuiltInDirectoryPickerDialog
+                val targetConn = connections.firstOrNull { it.id == mount.connectionId }
+                scope.launch {
+                    RemoteMountManager.updateMountLocation(
+                        context = context,
+                        record = mount,
+                        connection = targetConn,
+                        newLocalParentDir = newParent
+                    ).onSuccess { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }.onFailure { err ->
+                        mountResultAlert = "修改挂载位置失败" to (err.message ?: "无法修改挂载位置")
+                    }
+                }
+            }
+        )
     }
 
     mountResultAlert?.let { (title, message) ->
@@ -1162,10 +1282,117 @@ private fun RemoteBottomActionItem(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun MountItemRow(
+    mount: RemoteMountRecord,
+    onClick: () -> Unit,
+    onChangeLocation: () -> Unit,
+    onUnmount: () -> Unit
+) {
+    var showContextMenu by remember { mutableStateOf(false) }
+
+    Box {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { showContextMenu = true }
+                ),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FolderShared,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = mount.displayName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = mount.mode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = mount.localTargetDir,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "进入已挂载文件夹",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = showContextMenu,
+            onDismissRequest = { showContextMenu = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("修改挂载位置") },
+                leadingIcon = { Icon(Icons.Outlined.DriveFolderUpload, contentDescription = null) },
+                onClick = {
+                    showContextMenu = false
+                    onChangeLocation()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("卸载") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Outlined.LinkOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                },
+                onClick = {
+                    showContextMenu = false
+                    onUnmount()
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun ConnectionItemRow(
     connection: RemoteConnection,
     status: ConnectionStatus,
     onClick: () -> Unit,
+    onCloseConnection: () -> Unit,
     onEditConfig: () -> Unit,
     onRename: () -> Unit,
     onRetryProbe: () -> Unit,
@@ -1233,11 +1460,21 @@ private fun ConnectionItemRow(
             }
         }
 
-        // 长按呼出对应连接的右键菜单：调整配置、修改名字、重新检测、删除
+        // 长按呼出对应连接的右键菜单：关闭连接、调整配置、修改名字、重新检测、删除
         DropdownMenu(
             expanded = showContextMenu,
             onDismissRequest = { showContextMenu = false }
         ) {
+            if (status != ConnectionStatus.DISCONNECTED) {
+                DropdownMenuItem(
+                    text = { Text("关闭连接") },
+                    leadingIcon = { Icon(Icons.Outlined.LinkOff, contentDescription = null) },
+                    onClick = {
+                        showContextMenu = false
+                        onCloseConnection()
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = { Text("调整配置") },
                 leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
