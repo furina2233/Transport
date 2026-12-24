@@ -255,6 +255,32 @@ object RemoteFileClient {
         } finally {
             runCatching { client.close() }
         }
+    }.recoverCatching { err ->
+        throw IllegalStateException(formatSmbErrorMessage(rawConn.normalized(), err), err)
+    }
+
+    private fun formatSmbErrorMessage(conn: RemoteConnection, err: Throwable): String {
+        val raw = generateSequence(err) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" | ")
+        val isAuthOrDenied = raw.contains("STATUS_ACCESS_DENIED", ignoreCase = true) ||
+            raw.contains("0xc0000022", ignoreCase = true) ||
+            raw.contains("STATUS_LOGON_FAILURE", ignoreCase = true) ||
+            raw.contains("0xc000006d", ignoreCase = true) ||
+            raw.contains("Authentication failed", ignoreCase = true)
+        if (isAuthOrDenied) {
+            return if (conn.anonymous) {
+                "匿名访问被对方拒绝：Windows 等设备默认开启了密码保护共享。请长按该连接 → 调整配置，关闭“匿名访问”并填写用户名和密码（微软账号请填账号密码而非 PIN 码），或在电脑端关闭密码保护共享。"
+            } else {
+                "账号认证失败或无权访问：请检查用户名和密码是否正确，并确认该账号拥有共享目录的访问权限。"
+            }
+        }
+        if (raw.contains("STATUS_BAD_NETWORK_NAME", ignoreCase = true) ||
+            raw.contains("0xc00000cc", ignoreCase = true)
+        ) {
+            return "未找到共享名称“${conn.shareName}”：请检查对方共享文件夹名称是否一致。"
+        }
+        return err.message ?: "SMB 连接失败"
     }
 
     private fun toSmbPath(remotePath: String): String =
