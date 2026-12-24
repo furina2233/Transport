@@ -21,3 +21,4 @@
 -dontwarn com.hierynomus.**
 -dontwarn org.bouncycastle.**
 -dontwarn javax.naming.**
+-dontwarn javax.el.**
