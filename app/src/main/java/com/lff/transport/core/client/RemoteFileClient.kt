@@ -221,7 +221,8 @@ object RemoteFileClient {
                 .toList()
         }
 
-    private fun <T> withSmbShare(conn: RemoteConnection, block: (DiskShare) -> T): Result<T> = runCatching {
+    private fun <T> withSmbShare(rawConn: RemoteConnection, block: (DiskShare) -> T): Result<T> = runCatching {
+        val conn = rawConn.normalized()
         val shareName = conn.shareName.trim().trim('/', '\\')
         if (conn.host.isBlank()) error("主机地址不能为空")
         if (shareName.isEmpty()) error("SMB 共享名称不能为空")
@@ -298,7 +299,8 @@ object RemoteFileClient {
                 .sortedWith(compareBy<RemoteEntry> { !it.isDirectory }.thenBy { it.name.lowercase() })
         }
 
-    private fun <T> withFtpSession(conn: RemoteConnection, block: (FtpSession) -> T): Result<T> = runCatching {
+    private fun <T> withFtpSession(rawConn: RemoteConnection, block: (FtpSession) -> T): Result<T> = runCatching {
+        val conn = rawConn.normalized()
         if (conn.host.isBlank()) error("主机地址不能为空")
         val charset = runCatching { Charset.forName(conn.encoding.charsetName) }.getOrDefault(Charsets.UTF_8)
         val socket = Socket()

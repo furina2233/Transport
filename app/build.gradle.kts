@@ -31,8 +31,8 @@ android {
         applicationId = "com.lff.transport"
         minSdk = 30
         targetSdk = 36
-        versionCode = 31
-        versionName = "1.1.16"
+        versionCode = 32
+        versionName = "1.1.17"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BUILD_TIME_CST", "\"$buildTimeCst\"")

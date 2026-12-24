@@ -38,11 +38,8 @@ class RemoteConnectionRepository(private val context: Context) {
     suspend fun getSnapshot(): List<RemoteConnection> = connectionsFlow.first()
 
     suspend fun addConnection(connection: RemoteConnection): RemoteConnection {
-        val created = connection.copy(
-            id = connection.id.ifBlank { UUID.randomUUID().toString() },
-            name = connection.name.trim().ifBlank { connection.host.trim() },
-            host = connection.host.trim(),
-            shareName = connection.shareName.trim().trim('/', '\\')
+        val created = connection.normalized().copy(
+            id = connection.id.ifBlank { UUID.randomUUID().toString() }
         )
         context.remoteConnectionsDataStore.edit { prefs ->
             val current = decodeList(prefs[Keys.CONNECTIONS_JSON])
@@ -52,11 +49,7 @@ class RemoteConnectionRepository(private val context: Context) {
     }
 
     suspend fun updateConnection(connection: RemoteConnection) {
-        val updated = connection.copy(
-            name = connection.name.trim().ifBlank { connection.host.trim() },
-            host = connection.host.trim(),
-            shareName = connection.shareName.trim().trim('/', '\\')
-        )
+        val updated = connection.normalized()
         context.remoteConnectionsDataStore.edit { prefs ->
             val current = decodeList(prefs[Keys.CONNECTIONS_JSON])
             val next = current.map { if (it.id == updated.id) updated else it }
@@ -85,7 +78,7 @@ class RemoteConnectionRepository(private val context: Context) {
     private fun decodeList(raw: String?): List<RemoteConnection> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
-            json.decodeFromString<List<RemoteConnection>>(raw)
+            json.decodeFromString<List<RemoteConnection>>(raw).map { it.normalized() }
         }.getOrDefault(emptyList())
     }
 }

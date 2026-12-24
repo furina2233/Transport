@@ -170,16 +170,71 @@ data class RemoteConnection(
     val password: String = "",
     val encoding: FilenameEncoding = FilenameEncoding.UTF_8
 ) {
-    fun displayAddress(): String = when (protocol) {
-        RemoteProtocol.SMB -> {
-            val cleanShare = shareName.trim().trim('/', '\\')
-            val portPart = if (port == 445) "" else ":$port"
-            if (cleanShare.isNotEmpty()) "\\\\$host$portPart\\$cleanShare" else "\\\\$host$portPart"
+    /**
+     * 规范化主机地址与共享名：
+     * 自动去除用户粘贴的前缀（如 \\、smb://、ftp://），若地址内已包含共享名或端口则自动拆分，避免重复拼接反斜杠或共享名
+     */
+    fun normalized(): RemoteConnection {
+        var raw = host.trim()
+        raw = raw.removePrefix("smb://")
+            .removePrefix("SMB://")
+            .removePrefix("ftp://")
+            .removePrefix("FTP://")
+            .trimStart('\\', '/')
+            .trimEnd('\\', '/')
+
+        val parts = raw.replace('\\', '/').split('/').filter { it.isNotBlank() }
+        val hostAndPort = parts.firstOrNull().orEmpty()
+        val extractedShare = parts.getOrNull(1).orEmpty()
+
+        val colonIdx = hostAndPort.lastIndexOf(':')
+        val parsedHost: String
+        val parsedPort: Int
+        if (colonIdx > 0 && colonIdx < hostAndPort.lastIndex) {
+            val maybePort = hostAndPort.substring(colonIdx + 1).toIntOrNull()
+            if (maybePort != null && maybePort in 1..65535) {
+                parsedHost = hostAndPort.substring(0, colonIdx)
+                parsedPort = maybePort
+            } else {
+                parsedHost = hostAndPort
+                parsedPort = port
+            }
+        } else {
+            parsedHost = hostAndPort
+            parsedPort = port
         }
 
-        RemoteProtocol.FTP -> {
-            val portPart = if (port == 21) "" else ":$port"
-            "ftp://$host$portPart"
+        val cleanShare = shareName.trim().trim('/', '\\').let { current ->
+            if (extractedShare.isNotEmpty() && (current.isEmpty() || current.equals(extractedShare, ignoreCase = true))) {
+                extractedShare
+            } else {
+                current
+            }
+        }
+
+        return copy(
+            name = name.trim().ifBlank { parsedHost },
+            host = parsedHost,
+            port = parsedPort,
+            shareName = cleanShare
+        )
+    }
+
+    fun displayAddress(): String {
+        val norm = normalized()
+        val cleanHost = norm.host.trimStart('\\', '/')
+        return when (norm.protocol) {
+            RemoteProtocol.SMB -> {
+                val cleanShare = norm.shareName.trim().trim('/', '\\')
+                val portPart = if (norm.port == 445) "" else ":${norm.port}"
+                val base = "\\\\$cleanHost$portPart"
+                if (cleanShare.isNotEmpty()) "$base\\$cleanShare" else base
+            }
+
+            RemoteProtocol.FTP -> {
+                val portPart = if (norm.port == 21) "" else ":${norm.port}"
+                "ftp://$cleanHost$portPart"
+            }
         }
     }
 }

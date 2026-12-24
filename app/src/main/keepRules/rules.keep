@@ -16,9 +16,14 @@
 -keep class com.topjohnwu.superuser.** { *; }
 -dontwarn com.topjohnwu.superuser.**
 
-# 保留 SMBJ 客户端反射与安全提供者相关类
+# 保留 SMBJ 客户端、MBassador 事件总线反射构造方法与注解回调
 -keep class com.hierynomus.** { *; }
+-keep class net.engio.mbassy.** { *; }
+-keepclassmembers class * {
+    @net.engio.mbassy.listener.Handler <methods>;
+}
 -dontwarn com.hierynomus.**
+-dontwarn net.engio.mbassy.**
 -dontwarn org.bouncycastle.**
 -dontwarn javax.naming.**
 -dontwarn javax.el.**
