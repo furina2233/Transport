@@ -78,6 +78,7 @@ import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.model.ServiceRuntimeState
 import com.lff.transport.data.model.ThemeMode
 import com.lff.transport.data.repository.SettingsRepository
+import com.lff.transport.service.TransportTileService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -889,6 +890,34 @@ fun SettingsPage(
                             scope.launch { settingsRepository.updateShowNotificationActions(enabled) }
                         }
                     )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { TransportTileService.requestAddTile(context) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "控制中心快捷开关",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "将 Transport 快捷按钮添加到系统控制中心，下拉一键启停服务",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "添加到控制中心",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 

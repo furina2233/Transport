@@ -55,13 +55,15 @@ object TransportServiceController {
     private val _state = MutableStateFlow(ServiceRuntimeState())
     val state: StateFlow<ServiceRuntimeState> = _state.asStateFlow()
 
-    internal fun updateState(state: ServiceRuntimeState) {
+    internal fun updateState(state: ServiceRuntimeState, context: Context? = null) {
         _state.value = state
+        context?.let { TransportTileService.requestTileSync(it) }
     }
 
     fun startService(context: Context) {
         if (_state.value.isTransitioning || _state.value.isRunning) return
         _state.value = _state.value.copy(isTransitioning = true, statusMessage = "")
+        TransportTileService.requestTileSync(context)
         val intent = Intent(context, TransportForegroundService::class.java).apply {
             action = TransportForegroundService.ACTION_START
         }
@@ -73,17 +75,20 @@ object TransportServiceController {
                 isTransitioning = false,
                 statusMessage = err.message ?: "启动服务失败"
             )
+            TransportTileService.requestTileSync(context)
         }
     }
 
     fun stopService(context: Context) {
         if (_state.value.isTransitioning || !_state.value.isRunning) return
         _state.value = _state.value.copy(isTransitioning = true)
+        TransportTileService.requestTileSync(context)
         val intent = Intent(context, TransportForegroundService::class.java).apply {
             action = TransportForegroundService.ACTION_STOP
         }
         runCatching { context.startService(intent) }.onFailure {
             _state.value = ServiceRuntimeState(isRunning = false, isTransitioning = false)
+            TransportTileService.requestTileSync(context)
         }
     }
 }
@@ -217,7 +222,7 @@ class TransportForegroundService : Service() {
                             activeClientCount = 0,
                             statusMessage = ""
                         )
-                        TransportServiceController.updateState(pausedState)
+                        TransportServiceController.updateState(pausedState, applicationContext)
                         updateNotification(pausedState)
                         AppLogger.info(TAG, "当前热点连接设备数为 0，服务进入自动暂停态，等待设备连接后恢复")
                         startGuards(settings)
@@ -292,7 +297,7 @@ class TransportForegroundService : Service() {
                     activeClientCount = 0,
                     statusMessage = ""
                 )
-                TransportServiceController.updateState(runningState)
+                TransportServiceController.updateState(runningState, applicationContext)
                 updateNotification(runningState)
                 AppLogger.info(TAG, "服务运行中: ${engine.mappingAddress}")
 
@@ -395,7 +400,7 @@ class TransportForegroundService : Service() {
                 activeClientCount = 0,
                 statusMessage = ""
             )
-            TransportServiceController.updateState(pausedState)
+            TransportServiceController.updateState(pausedState, applicationContext)
             updateNotification(pausedState)
             AppLogger.info(TAG, "检测到热点连接设备数为 0，已自动暂停映射服务")
         }
@@ -433,7 +438,8 @@ class TransportForegroundService : Service() {
                 activePort = 0,
                 activeClientCount = 0,
                 statusMessage = reason
-            )
+            ),
+            applicationContext
         )
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

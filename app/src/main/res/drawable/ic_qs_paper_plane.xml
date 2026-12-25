@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- 仅保留经典折纸飞机轮廓的单色矢量图标，供系统控制中心快捷磁贴统一着色 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M21.80,3.26 L2.20,10.95 L9.40,13.99 L19.01,6.24 L11.56,14.97 L18.03,17.81 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.95,14.85 L10.97,20.75 L14.15,16.65 L11.45,15.50 Z" />
+</vector>
