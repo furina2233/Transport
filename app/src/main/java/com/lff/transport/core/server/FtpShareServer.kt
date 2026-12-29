@@ -50,11 +50,13 @@ class FtpShareServer(
     private var acceptJob: Job? = null
     private val clientCount = AtomicInteger(0)
     private val activeClientSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    private val activePassiveSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<ServerSocket>()
+    private val activeDataSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
 
     fun start() {
         val socket = ServerSocket().apply {
             reuseAddress = true
-            bind(InetSocketAddress("0.0.0.0", port))
+            bind(InetSocketAddress(bindIp, port))
         }
         serverSocket = socket
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -87,6 +89,10 @@ class FtpShareServer(
     fun stop() {
         runCatching { serverSocket?.close() }
         serverSocket = null
+        activePassiveSockets.forEach { runCatching { it.close() } }
+        activePassiveSockets.clear()
+        activeDataSockets.forEach { runCatching { it.close() } }
+        activeDataSockets.clear()
         activeClientSockets.forEach { runCatching { it.close() } }
         activeClientSockets.clear()
         acceptJob?.cancel()
@@ -122,7 +128,10 @@ class FtpShareServer(
         }
 
         fun closeDataSockets() {
-            runCatching { passiveServer?.close() }
+            passiveServer?.let {
+                activePassiveSockets.remove(it)
+                runCatching { it.close() }
+            }
             passiveServer = null
             activeTarget = null
         }
@@ -133,20 +142,38 @@ class FtpShareServer(
                     srv.soTimeout = 15_000
                     srv.accept()
                 }.getOrNull().also {
+                    it?.let(activeDataSockets::add)
+                    activePassiveSockets.remove(srv)
                     runCatching { srv.close() }
                     passiveServer = null
                 }
             }
             activeTarget?.let { target ->
                 activeTarget = null
+                val dataSocket = Socket()
+                activeDataSockets.add(dataSocket)
                 return runCatching {
-                    Socket().apply {
+                    dataSocket.apply {
                         soTimeout = 30_000
+                        bind(InetSocketAddress(localIp, 0))
                         connect(target, 15_000)
                     }
-                }.getOrNull()
+                }.getOrNull().also {
+                    if (it == null) {
+                        activeDataSockets.remove(dataSocket)
+                        runCatching { dataSocket.close() }
+                    }
+                }
             }
             return null
+        }
+
+        fun useDataSocket(dataSocket: Socket, action: (Socket) -> Unit) {
+            try {
+                dataSocket.use(action)
+            } finally {
+                activeDataSockets.remove(dataSocket)
+            }
         }
 
         try {
@@ -255,12 +282,12 @@ class FtpShareServer(
 
                             "PASV" -> {
                                 closeDataSockets()
-                                val pasvAddr = runCatching { java.net.InetAddress.getByName(localIp) }.getOrNull()
                                 val srv = ServerSocket().apply {
                                     reuseAddress = true
-                                    bind(InetSocketAddress(pasvAddr ?: java.net.InetAddress.getByName("0.0.0.0"), 0))
+                                    bind(InetSocketAddress(localIp, 0))
                                 }
                                 passiveServer = srv
+                                activePassiveSockets.add(srv)
                                 val p = srv.localPort
                                 val ipParts = localIp.split(".")
                                 if (ipParts.size == 4) {
@@ -273,8 +300,12 @@ class FtpShareServer(
 
                             "EPSV" -> {
                                 closeDataSockets()
-                                val srv = ServerSocket(0)
+                                val srv = ServerSocket().apply {
+                                    reuseAddress = true
+                                    bind(InetSocketAddress(localIp, 0))
+                                }
                                 passiveServer = srv
+                                activePassiveSockets.add(srv)
                                 send("229 Entering Extended Passive Mode (|||${srv.localPort}|)")
                             }
 
@@ -321,7 +352,7 @@ class FtpShareServer(
                                     send("425 Can't open data connection")
                                     continue
                                 }
-                                dataSock.use { ds ->
+                                useDataSocket(dataSock) { ds ->
                                     val out = BufferedWriter(OutputStreamWriter(ds.getOutputStream(), charset))
                                     for (entry in entries) {
                                         val line = when (cmd) {
@@ -394,7 +425,7 @@ class FtpShareServer(
                                     continue
                                 }
                                 input.use { src ->
-                                    dataSock.use { ds ->
+                                    useDataSocket(dataSock) { ds ->
                                         val buf = ByteArray(64 * 1024)
                                         val out = BufferedOutputStream(ds.getOutputStream(), 64 * 1024)
                                         val bufferedIn = BufferedInputStream(src, 64 * 1024)
@@ -429,7 +460,7 @@ class FtpShareServer(
                                     continue
                                 }
                                 output.use { dst ->
-                                    dataSock.use { ds ->
+                                    useDataSocket(dataSock) { ds ->
                                         val buf = ByteArray(64 * 1024)
                                         val inp = BufferedInputStream(ds.getInputStream(), 64 * 1024)
                                         while (true) {

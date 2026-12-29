@@ -36,7 +36,8 @@ object HotspotMonitor {
      */
     fun getHotspotInfo(context: Context): HotspotInfo {
         val apEnabledByReflection = isWifiApEnabledByReflection(context)
-        val candidate = findHotspotInterface()
+        val clients = WifiLink.interfaces(context)
+        val candidate = findHotspotInterface(clients)
 
         if (candidate != null) {
             return HotspotInfo(
@@ -48,7 +49,7 @@ object HotspotMonitor {
 
         if (apEnabledByReflection == true) {
             // 热点刚开启时网卡 IP 可能尚未分配完毕，尝试兜底扫描 192.168.*.1 接口
-            val fallback = findFallbackGatewayInterface()
+            val fallback = findFallbackGatewayInterface(clients)
             if (fallback != null) {
                 return HotspotInfo(
                     isEnabled = true,
@@ -153,14 +154,14 @@ object HotspotMonitor {
     /**
      * 按常见厂商热点网卡命名优先级提取 IPv4 地址
      */
-    private fun findHotspotInterface(): Pair<String, String>? {
+    private fun findHotspotInterface(clients: Set<String>): Pair<String, String>? {
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }
             .getOrNull() ?: return null
 
         val ranked = mutableListOf<Triple<Int, String, String>>()
         for (iface in interfaces) {
             val isUp = runCatching { iface.isUp && !iface.isLoopback }.getOrDefault(false)
-            if (!isUp) continue
+            if (!isUp || iface.name in clients) continue
             val name = iface.name.lowercase()
             val priority = when {
                 name.startsWith("swlan") -> 1
@@ -180,12 +181,12 @@ object HotspotMonitor {
     /**
      * 兜底查找热点常用网关地址（如部分单并发机型使用 wlan0 作为热点接口，地址多为 192.168.x.1）
      */
-    private fun findFallbackGatewayInterface(): Pair<String, String>? {
+    private fun findFallbackGatewayInterface(clients: Set<String>): Pair<String, String>? {
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }
             .getOrNull() ?: return null
         for (iface in interfaces) {
             val isUp = runCatching { iface.isUp && !iface.isLoopback }.getOrDefault(false)
-            if (!isUp) continue
+            if (!isUp || iface.name in clients) continue
             val name = iface.name.lowercase()
             if (!name.startsWith("wlan") && !name.startsWith("ap") && !name.startsWith("swlan")) continue
             val ipv4 = extractSiteLocalIpv4(iface) ?: continue

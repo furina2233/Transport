@@ -10,7 +10,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.wifi.WifiManager
+import com.lff.transport.core.hotspot.HotspotInfo
+import com.lff.transport.core.hotspot.IpConflictChecker
+import com.lff.transport.core.hotspot.WifiLink
+import com.lff.transport.data.model.NetworkMode
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -52,6 +59,29 @@ import java.util.concurrent.atomic.AtomicLong
  * 全局共享服务状态控制器，供 UI 层订阅和触发启停
  */
 object TransportServiceController {
+    data class Conflict(
+        val ip: String,
+        val network: Network?,
+        val info: HotspotInfo,
+        val unknown: Boolean
+    )
+
+    private val pending = MutableStateFlow<Conflict?>(null)
+    val conflict = pending.asStateFlow()
+
+    internal fun requestConfirmation(value: Conflict?) {
+        pending.value = value
+    }
+
+    fun respond(context: Context, value: Conflict, proceed: Boolean) {
+        if (!pending.compareAndSet(value, null)) return
+        if (proceed) {
+            startService(context, value)
+        } else {
+            updateState(ServiceRuntimeState(statusMessage = "已取消启动"), context)
+        }
+    }
+
     private val _state = MutableStateFlow(ServiceRuntimeState())
     val state: StateFlow<ServiceRuntimeState> = _state.asStateFlow()
 
@@ -60,12 +90,19 @@ object TransportServiceController {
         context?.let { TransportTileService.requestTileSync(it) }
     }
 
-    fun startService(context: Context) {
+    fun startService(context: Context, approval: Conflict? = null) {
         if (_state.value.isTransitioning || _state.value.isRunning) return
+        pending.value = null
         _state.value = _state.value.copy(isTransitioning = true, statusMessage = "")
         TransportTileService.requestTileSync(context)
         val intent = Intent(context, TransportForegroundService::class.java).apply {
             action = TransportForegroundService.ACTION_START
+            approval?.let {
+                putExtra("confirmedIp", it.ip)
+                putExtra("confirmedNetwork", it.network?.networkHandle ?: 0L)
+                putExtra("confirmedInterface", it.info.interfaceName)
+                putExtra("confirmedLocalIp", it.info.ipAddress)
+            }
         }
         runCatching {
             ContextCompat.startForegroundService(context, intent)
@@ -111,6 +148,10 @@ class TransportForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lifecycleMutex = Mutex()
     private var currentEngine: ShareEngine? = null
+    private var engineSession = 0L
+    private var wifiLink: WifiLink? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var stopping = false
     private var hotspotReceiver: BroadcastReceiver? = null
     private var guardJob: Job? = null
     private var treeSyncJob: Job? = null
@@ -134,7 +175,7 @@ class TransportForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> startSharing()
+            ACTION_START -> startSharing(intent)
             ACTION_STOP -> stopSharingAndSelf("用户手动停止服务")
             ACTION_COPY_ADDRESS -> {
                 val addr = TransportServiceController.state.value.mappingAddress
@@ -148,11 +189,20 @@ class TransportForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startSharing() {
+    private fun startSharing(confirmation: Intent? = null) {
+        if (stopping) return
         startForeground(NOTIFICATION_ID, buildNotification("正在启动共享服务...", "", true))
 
         serviceScope.launch {
             lifecycleMutex.withLock {
+                if (stopping) return@withLock
+                val previousWifi = wifiLink
+                clearNetworkGuards()
+                hotReloadJob?.cancel()
+                treeReloadJob?.cancel()
+                TransportServiceController.updateState(ServiceRuntimeState(isTransitioning = true), applicationContext)
+                settingsSyncJob?.cancel()
+                treeSyncJob?.cancel()
                 val settingsRepo = SettingsRepository(applicationContext)
                 val treeRepo = VirtualTreeRepository(applicationContext)
                 val settings = settingsRepo.getSnapshot()
@@ -161,7 +211,6 @@ class TransportForegroundService : Service() {
                 liveSettings = settings
 
                 // 配置页热重载：持续订阅目录树变更，防抖后自动热更新运行中的映射引擎
-                treeSyncJob?.cancel()
                 treeSyncJob = serviceScope.launch {
                     treeRepo.nodesFlow.collect { latest ->
                         val changed = latest != liveNodes
@@ -177,12 +226,10 @@ class TransportForegroundService : Service() {
                     }
                 }
                 // 全局热重载：仅当影响引擎运行的设置项变动时防抖重启，避免切换主题等无关项导致断流
-                settingsSyncJob?.cancel()
                 settingsSyncJob = serviceScope.launch {
                     settingsRepo.settingsFlow.collect { latest ->
                         val prev = liveSettings
-                        liveSettings = latest
-                        if (!TransportServiceController.state.value.isRunning) return@collect
+                        if (stopping) return@collect
                         if (needsEngineRestart(prev, latest)) {
                             hotReloadJob?.cancel()
                             hotReloadJob = serviceScope.launch {
@@ -190,27 +237,48 @@ class TransportForegroundService : Service() {
                                 AppLogger.info(TAG, "检测到服务相关设置变动，正在自动热重启服务...")
                                 startSharing()
                             }
-                        } else if (prev.showNotificationActions != latest.showNotificationActions) {
-                            updateNotification(TransportServiceController.state.value)
+                        } else {
+                            hotReloadJob?.cancel()
+                            liveSettings = latest
+                            if (prev.showNotificationActions != latest.showNotificationActions) {
+                                updateNotification(TransportServiceController.state.value)
+                            }
                         }
                     }
                 }
 
-                val hotspot = HotspotMonitor.getHotspotInfo(applicationContext)
-                if (!hotspot.isEnabled || hotspot.ipAddress.isBlank()) {
-                    val msg = if (!hotspot.isEnabled) "手机热点未开启，无法启动服务" else "未获取到热点 IP 地址，请确认热点状态"
-                    AppLogger.warn(TAG, msg)
-                    stopEngineAndSelfLocked(msg)
-                    return@withLock
-                }
-
-                // 停止已有引擎并释放旧锁，再按最新设置启动
+                // 先清理旧映射，避免将应用自己叠加的地址判为占用。
                 runCatching { currentEngine?.stop() }
                 currentEngine = null
                 releaseLocks()
+                val wifi = settings.networkMode == NetworkMode.WIFI
+                val link = if (wifi) WifiLink.current(applicationContext, previousWifi?.network) else null
+                if (wifi && link == null) {
+                    val msg = if (previousWifi != null) "Wi-Fi 连接已断开或切换，请手动重新启动服务"
+                        else "请连接 Wi-Fi 并确认手机已获取 IPv4 地址"
+                    stopEngineAndSelfLocked(msg)
+                    return@withLock
+                }
+                val hotspot = link?.info ?: HotspotMonitor.getHotspotInfo(applicationContext)
+                if (!hotspot.isEnabled || hotspot.ipAddress.isBlank()) {
+                    stopEngineAndSelfLocked("请先开启手机热点并确认已获取热点 IP 地址")
+                    return@withLock
+                }
+                wifiLink = link
+                val mode = if (wifi) "Wi-Fi" else "热点"
+                AppLogger.info(TAG, "$mode 共享接口 ${hotspot.interfaceName}，本机地址 ${hotspot.ipAddress}")
+                val problem = checkFixedIp(settings, link, hotspot, confirmation)
+                if (problem != null) {
+                    stopEngineAndSelfLocked(problem)
+                    return@withLock
+                }
+                if (link != null && WifiLink.current(applicationContext, link.network) != link) {
+                    stopEngineAndSelfLocked("Wi-Fi 连接已变化，请重新启动服务")
+                    return@withLock
+                }
 
                 // ROOT 模式下开启“无设备连接热点时自动暂停”时，若当前无设备连入热点则直接进入暂停态
-                if (settings.runMode == RunMode.ROOT && settings.autoPauseWhenNoHotspotClients) {
+                if (!wifi && settings.runMode == RunMode.ROOT && settings.autoPauseWhenNoHotspotClients) {
                     val hotspotClients = HotspotMonitor.getHotspotConnectedClientCount(hotspot.interfaceName)
                     if (hotspotClients == 0) {
                         val pausedState = ServiceRuntimeState(
@@ -230,12 +298,16 @@ class TransportForegroundService : Service() {
                     }
                 }
 
+                // 旧会话的关闭通知可能晚于新引擎启动，只接收当前引擎的计数。
+                val session = ++engineSession
                 val onClientChanged: (Int) -> Unit = { count ->
-                    val cur = TransportServiceController.state.value
-                    if (cur.isRunning) {
-                        val updated = cur.copy(activeClientCount = count)
-                        TransportServiceController.updateState(updated)
-                        updateNotification(updated)
+                    serviceScope.launch {
+                        val cur = TransportServiceController.state.value
+                        if (session == engineSession && cur.isRunning && !cur.isPaused && !cur.isTransitioning) {
+                            val updated = cur.copy(activeClientCount = count)
+                            TransportServiceController.updateState(updated)
+                            updateNotification(updated)
+                        }
                     }
                 }
                 val onActivity: () -> Unit = {
@@ -284,6 +356,10 @@ class TransportForegroundService : Service() {
                 }
 
                 currentEngine = engine
+                if (link != null && WifiLink.current(applicationContext, link.network) != link) {
+                    stopEngineAndSelfLocked("Wi-Fi 连接已变化，请重新启动服务")
+                    return@withLock
+                }
                 lastActivityMs.set(System.currentTimeMillis())
                 if (settings.keepAliveOnScreenOff) {
                     acquireLocks()
@@ -293,6 +369,7 @@ class TransportForegroundService : Service() {
                     isRunning = true,
                     isTransitioning = false,
                     mappingAddress = engine.mappingAddress,
+                    fallbackAddress = (engine as? MdnsRootEngine)?.fallbackAddress.orEmpty(),
                     activePort = engine.activePort,
                     activeClientCount = 0,
                     statusMessage = ""
@@ -306,11 +383,44 @@ class TransportForegroundService : Service() {
         }
     }
 
+    /** 所有启动入口共用同一检查。强制启动确认只对本次请求和原网络地址有效。 */
+    private suspend fun checkFixedIp(
+        settings: AppSettings,
+        link: WifiLink?,
+        info: HotspotInfo,
+        confirmation: Intent?
+    ): String? {
+        val fixed = settings.runMode == RunMode.ROOT && settings.rootMappingMode == RootMappingMode.FIXED_IP
+        val ip = settings.activeFixedIpAddress.trim()
+        if (confirmation?.hasExtra("confirmedIp") == true) {
+            if (!fixed || confirmation.getStringExtra("confirmedIp") != ip ||
+                confirmation.getLongExtra("confirmedNetwork", -1) != (link?.network?.networkHandle ?: 0L) ||
+                confirmation.getStringExtra("confirmedInterface") != info.interfaceName ||
+                confirmation.getStringExtra("confirmedLocalIp") != info.ipAddress) {
+                return "网络或固定 IP 已变化，请重新启动服务"
+            }
+            return link?.validateFixedIp(ip)
+        }
+        if (!fixed) return null
+        link?.validateFixedIp(ip)?.let { return it }
+        val probe = when {
+            link != null -> IpConflictChecker.probeWifi(link, ip)
+            IpConflictChecker.isIpInUseByOtherDevice(ip) -> IpConflictChecker.Probe.OCCUPIED
+            else -> IpConflictChecker.Probe.CLEAR
+        }
+        if (probe == IpConflictChecker.Probe.CLEAR) return null
+        TransportServiceController.requestConfirmation(
+            TransportServiceController.Conflict(ip, link?.network, info, probe == IpConflictChecker.Probe.UNKNOWN)
+        )
+        return "请在应用内确认固定 IP 地址 $ip"
+    }
+
     /**
      * 判断两次设置变更是否需要重启底层映射引擎（排除主题、日志路径、选择器偏好等 UI 配置）
      */
     private fun needsEngineRestart(old: AppSettings, new: AppSettings): Boolean =
-        old.runMode != new.runMode ||
+        old.networkMode != new.networkMode ||
+            old.runMode != new.runMode ||
             old.rootMappingMode != new.rootMappingMode ||
             old.ftpPort != new.ftpPort ||
             old.readOnly != new.readOnly ||
@@ -327,34 +437,69 @@ class TransportForegroundService : Service() {
             old.mdnsHostName != new.mdnsHostName ||
             old.mdnsPort != new.mdnsPort ||
             old.mdnsProtocol != new.mdnsProtocol ||
-            old.fixedIpAddress != new.fixedIpAddress ||
+            old.activeFixedIpAddress != new.activeFixedIpAddress ||
             old.fixedIpPort != new.fixedIpPort ||
             old.fixedIpForwardPort21 != new.fixedIpForwardPort21 ||
             old.fixedIpProtocol != new.fixedIpProtocol
 
-    private fun startGuards(settings: AppSettings) {
+    private fun clearNetworkGuards() {
+        guardJob?.cancel()
+        guardJob = null
         unregisterHotspotReceiver()
-        hotspotReceiver = HotspotMonitor.registerHotspotReceiver(applicationContext) { enabled ->
-            if (!enabled) {
-                stopSharingAndSelf("手机热点已关闭，服务自动停止")
+        networkCallback?.let { callback ->
+            runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback) }
+        }
+        networkCallback = null
+    }
+
+    private fun startGuards(settings: AppSettings) {
+        val link = wifiLink
+        if (link != null) {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) {
+                    if (network == link.network && networkCallback === this) {
+                        stopSharingAndSelf("Wi-Fi 已断开或切换，服务已停止")
+                    }
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+                    if (network != link.network || networkCallback !== this) return
+                    val latest = WifiLink.from(network, properties)
+                    if (latest != link) {
+                        AppLogger.info(TAG, "Wi-Fi 接口或地址变化，重新绑定服务")
+                        startSharing()
+                    }
+                }
+            }
+            networkCallback = callback
+            try {
+                getSystemService(ConnectivityManager::class.java)
+                    .registerNetworkCallback(WifiLink.request, callback, android.os.Handler(mainLooper))
+            } catch (e: RuntimeException) {
+                stopSharingAndSelf("无法监听 Wi-Fi 连接变化，服务已停止")
+                return
+            }
+            if (WifiLink.current(applicationContext, link.network) == null) {
+                stopSharingAndSelf("Wi-Fi 已断开或切换，服务已停止")
+                return
+            }
+        } else {
+            hotspotReceiver = HotspotMonitor.registerHotspotReceiver(applicationContext) { enabled ->
+                if (!enabled && hotspotReceiver != null) stopSharingAndSelf("手机热点已关闭，服务自动停止")
             }
         }
-
-        guardJob?.cancel()
         guardJob = serviceScope.launch {
             while (isActive) {
                 delay(5000L)
-                // 周期性校验热点是否仍然开启
-                val info = HotspotMonitor.getHotspotInfo(applicationContext)
+                val info = link?.info ?: HotspotMonitor.getHotspotInfo(applicationContext)
                 if (!info.isEnabled) {
-                    AppLogger.info(TAG, "心跳检测到热点已关闭，自动停止服务")
                     stopSharingAndSelf("手机热点已关闭，服务自动停止")
                     break
                 }
 
-                // ROOT 模式下开启“无设备连接热点时自动暂停”时，按热点连接设备数自动暂停/恢复映射引擎
                 val latestSettings = liveSettings
-                if (latestSettings.runMode == RunMode.ROOT && latestSettings.autoPauseWhenNoHotspotClients) {
+                if (settings.networkMode == NetworkMode.HOTSPOT && latestSettings.runMode == RunMode.ROOT &&
+                    latestSettings.autoPauseWhenNoHotspotClients) {
                     val hotspotClients = HotspotMonitor.getHotspotConnectedClientCount(info.interfaceName)
                     val curState = TransportServiceController.state.value
                     if (hotspotClients == 0 && curState.isRunning && !curState.isPaused) {
@@ -407,6 +552,7 @@ class TransportForegroundService : Service() {
     }
 
     private fun stopSharingAndSelf(reason: String) {
+        stopping = true
         serviceScope.launch {
             lifecycleMutex.withLock {
                 stopEngineAndSelfLocked(reason)
@@ -415,8 +561,8 @@ class TransportForegroundService : Service() {
     }
 
     private suspend fun stopEngineAndSelfLocked(reason: String) {
-        guardJob?.cancel()
-        guardJob = null
+        stopping = true
+        clearNetworkGuards()
         treeSyncJob?.cancel()
         treeSyncJob = null
         treeReloadJob?.cancel()
@@ -425,7 +571,6 @@ class TransportForegroundService : Service() {
         settingsSyncJob = null
         hotReloadJob?.cancel()
         hotReloadJob = null
-        unregisterHotspotReceiver()
         releaseLocks()
 
         val engine = currentEngine
@@ -441,6 +586,8 @@ class TransportForegroundService : Service() {
             ),
             applicationContext
         )
+        AppLogger.info(TAG, reason)
+        if (reason != "用户手动停止服务") Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -584,8 +731,8 @@ class TransportForegroundService : Service() {
      * 在应用被划掉或服务销毁时同步停止引擎、释放锁并复位状态，防止外部守护进程（如 smbd）残留
      */
     private fun stopEverythingSynchronously(reason: String) {
-        guardJob?.cancel()
-        guardJob = null
+        stopping = true
+        clearNetworkGuards()
         treeSyncJob?.cancel()
         treeSyncJob = null
         treeReloadJob?.cancel()
@@ -594,7 +741,6 @@ class TransportForegroundService : Service() {
         settingsSyncJob = null
         hotReloadJob?.cancel()
         hotReloadJob = null
-        unregisterHotspotReceiver()
         releaseLocks()
 
         val engine = currentEngine

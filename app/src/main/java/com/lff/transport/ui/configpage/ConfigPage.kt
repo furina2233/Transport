@@ -517,7 +517,7 @@ fun ConfigPage(
                 .removePrefix("\\\\")
                 .trimEnd('/')
         } else if (settings.runMode == RunMode.ROOT && settings.rootMappingMode == RootMappingMode.FIXED_IP) {
-            val targetIp = settings.fixedIpAddress.trim().ifBlank { "192.168.43.1" }
+            val targetIp = settings.activeFixedIpAddress.trim().ifBlank { "{固定 IP}" }
             if (settings.fixedIpProtocol == RootTransportProtocol.SMB) {
                 val shareName = settings.smbShareName.trim().ifBlank { "Transport" }
                 "\\\\$targetIp\\$shareName"

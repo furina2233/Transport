@@ -63,6 +63,37 @@ object IpConflictChecker {
         pingHit
     }
 
+    enum class Probe { OCCUPIED, CLEAR, UNKNOWN }
+
+    /** 限定 Wi-Fi 接口，避免蜂窝、VPN 或热点的邻居记录干扰判断。 */
+    suspend fun probeWifi(link: WifiLink, ip: String): Probe = withContext(Dispatchers.IO) {
+        if (link.validateFixedIp(ip) != null) return@withContext Probe.UNKNOWN
+        if (ip == link.info.ipAddress) return@withContext Probe.CLEAR
+        if (isLocalDeviceIp(ip)) return@withContext Probe.OCCUPIED
+        val iface = RootShellHelper.escapeSingleQuotes(link.info.interfaceName)
+        runCatching {
+            val result = RootShellHelper.exec(
+                """
+                if ping -I '$iface' -c 1 -W 2 $ip >/dev/null 2>&1; then
+                  echo REPLY
+                else
+                  neighbor=$(ip neigh show to $ip dev '$iface')
+                  case "${'$'}neighbor" in
+                    *INCOMPLETE*) sleep 2; ip neigh show to $ip dev '$iface' ;;
+                    *) echo "${'$'}neighbor" ;;
+                  esac
+                fi
+                """.trimIndent()
+            )
+            when {
+                !result.isSuccess -> Probe.UNKNOWN
+                result.out.any { it == "REPLY" || "lladdr" in it } -> Probe.OCCUPIED
+                result.out.any { "FAILED" in it } -> Probe.CLEAR
+                else -> Probe.UNKNOWN
+            }
+        }.getOrDefault(Probe.UNKNOWN)
+    }
+
     private fun isValidIpv4(ip: String): Boolean {
         val parts = ip.split(".")
         return parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }

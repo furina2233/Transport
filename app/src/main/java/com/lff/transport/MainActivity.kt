@@ -332,6 +332,26 @@ private fun TransportAppRoot(
             }
         }
 
+        val conflict by TransportServiceController.conflict.collectAsStateWithLifecycle()
+        conflict?.let { prompt ->
+            val cancel = { TransportServiceController.respond(context, prompt, false) }
+            AlertDialog(
+                onDismissRequest = cancel,
+                title = { Text(if (prompt.unknown) "无法确认固定 IP 状态" else "固定 IP 已被占用") },
+                text = {
+                    val detail = if (prompt.unknown) "无法确认 ${prompt.ip} 是否空闲"
+                        else "检测到其他设备正在使用 ${prompt.ip}"
+                    Text("$detail，仍要启动可能导致地址冲突或无法访问。建议在设置中更换固定 IP。")
+                },
+                confirmButton = {
+                    TextButton(onClick = { TransportServiceController.respond(context, prompt, true) }) {
+                        Text("仍要启动")
+                    }
+                },
+                dismissButton = { TextButton(onClick = cancel) { Text("取消") } }
+            )
+        }
+
         if (showAllFilesDialog) {
             AlertDialog(
                 onDismissRequest = { showAllFilesDialog = false },

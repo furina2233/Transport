@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
+import com.lff.transport.data.model.NetworkMode
 import com.lff.transport.data.model.RemoteMountMode
 import com.lff.transport.data.model.RootMappingMode
 import com.lff.transport.data.model.RootTransportProtocol
@@ -28,6 +29,7 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val RUN_MODE = stringPreferencesKey("run_mode")
+        val NETWORK_MODE = stringPreferencesKey("network_mode")
         val ROOT_MAPPING_MODE = stringPreferencesKey("root_mapping_mode")
         val FTP_PORT = intPreferencesKey("ftp_port")
         val READ_ONLY = booleanPreferencesKey("read_only")
@@ -50,6 +52,7 @@ class SettingsRepository(private val context: Context) {
         val MDNS_PORT = intPreferencesKey("mdns_port")
         val MDNS_PROTOCOL = stringPreferencesKey("mdns_protocol")
         val FIXED_IP_ADDRESS = stringPreferencesKey("fixed_ip_address")
+        val WIFI_FIXED_IP_ADDRESS = stringPreferencesKey("wifi_fixed_ip_address")
         val FIXED_IP_PORT = intPreferencesKey("fixed_ip_port")
         val FIXED_IP_FORWARD_PORT_21 = booleanPreferencesKey("fixed_ip_forward_port_21")
         val FIXED_IP_PROTOCOL = stringPreferencesKey("fixed_ip_protocol")
@@ -60,6 +63,9 @@ class SettingsRepository(private val context: Context) {
         val runMode = prefs[Keys.RUN_MODE]?.let { runCatching { RunMode.valueOf(it) }.getOrNull() } ?: RunMode.NORMAL
         AppSettings(
             runMode = runMode,
+            networkMode = prefs[Keys.NETWORK_MODE]?.let {
+                runCatching { NetworkMode.valueOf(it) }.getOrNull()
+            } ?: NetworkMode.HOTSPOT,
             rootMappingMode = prefs[Keys.ROOT_MAPPING_MODE]?.let {
                 runCatching { RootMappingMode.valueOf(it) }.getOrNull()
             } ?: RootMappingMode.FIXED_IP,
@@ -90,6 +96,7 @@ class SettingsRepository(private val context: Context) {
                 runCatching { RootTransportProtocol.valueOf(it) }.getOrNull()
             } ?: RootTransportProtocol.SMB,
             fixedIpAddress = prefs[Keys.FIXED_IP_ADDRESS] ?: "192.168.43.1",
+            wifiFixedIpAddress = prefs[Keys.WIFI_FIXED_IP_ADDRESS] ?: "",
             fixedIpPort = prefs[Keys.FIXED_IP_PORT] ?: 2121,
             fixedIpForwardPort21 = prefs[Keys.FIXED_IP_FORWARD_PORT_21] ?: false,
             fixedIpProtocol = prefs[Keys.FIXED_IP_PROTOCOL]?.let {
@@ -113,6 +120,12 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateNetworkMode(mode: NetworkMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.NETWORK_MODE] = mode.name
+        }
+    }
+
     suspend fun updateRootMappingConfig(
         mode: RootMappingMode,
         smbShareName: String,
@@ -121,6 +134,7 @@ class SettingsRepository(private val context: Context) {
         mdnsPort: Int,
         mdnsProtocol: RootTransportProtocol,
         fixedIpAddress: String,
+        wifiFixedIpAddress: String,
         fixedIpPort: Int,
         fixedIpForwardPort21: Boolean,
         fixedIpProtocol: RootTransportProtocol
@@ -133,6 +147,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.MDNS_PORT] = mdnsPort
             prefs[Keys.MDNS_PROTOCOL] = mdnsProtocol.name
             prefs[Keys.FIXED_IP_ADDRESS] = fixedIpAddress.ifBlank { "192.168.43.1" }
+            prefs[Keys.WIFI_FIXED_IP_ADDRESS] = wifiFixedIpAddress.trim()
             prefs[Keys.FIXED_IP_PORT] = fixedIpPort
             prefs[Keys.FIXED_IP_FORWARD_PORT_21] = fixedIpForwardPort21
             prefs[Keys.FIXED_IP_PROTOCOL] = fixedIpProtocol.name

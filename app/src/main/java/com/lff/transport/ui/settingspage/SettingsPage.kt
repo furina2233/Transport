@@ -71,6 +71,7 @@ import com.lff.transport.core.vfs.PathResolver
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
 import com.lff.transport.data.model.IdleTimeoutOption
+import com.lff.transport.data.model.NetworkMode
 import com.lff.transport.data.model.RemoteMountMode
 import com.lff.transport.data.model.RootMappingMode
 import com.lff.transport.data.model.RootTransportProtocol
@@ -102,6 +103,7 @@ fun SettingsPage(
 
     // 运行模式卡片草稿状态
     var selectedRunMode by remember(settings.runMode) { mutableStateOf(settings.runMode) }
+    var selectedNetworkMode by remember(settings.networkMode) { mutableStateOf(settings.networkMode) }
 
     // 运行环境检测项实时状态（返回应用或窗口重新获得焦点时自动刷新）
     var isIgnoringBattery by remember {
@@ -154,6 +156,7 @@ fun SettingsPage(
     var mdnsPortText by remember(settings.mdnsPort) { mutableStateOf(settings.mdnsPort.toString()) }
     var mdnsProtocol by remember(settings.mdnsProtocol) { mutableStateOf(settings.mdnsProtocol) }
     var fixedIpText by remember(settings.fixedIpAddress) { mutableStateOf(settings.fixedIpAddress) }
+    var wifiFixedIpText by remember(settings.wifiFixedIpAddress) { mutableStateOf(settings.wifiFixedIpAddress) }
     var fixedIpPortText by remember(settings.fixedIpPort) { mutableStateOf(settings.fixedIpPort.toString()) }
     var fixedIpForward21 by remember(settings.fixedIpForwardPort21) { mutableStateOf(settings.fixedIpForwardPort21) }
     var fixedIpProtocol by remember(settings.fixedIpProtocol) { mutableStateOf(settings.fixedIpProtocol) }
@@ -206,6 +209,55 @@ fun SettingsPage(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
+            item {
+                SettingsSection(title = "网络模式") {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = selectedNetworkMode == NetworkMode.HOTSPOT,
+                            onClick = { selectedNetworkMode = NetworkMode.HOTSPOT },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        ) {
+                            Text("热点")
+                        }
+                        SegmentedButton(
+                            selected = selectedNetworkMode == NetworkMode.WIFI,
+                            onClick = { selectedNetworkMode = NetworkMode.WIFI },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        ) {
+                            Text("Wi‑Fi")
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (selectedNetworkMode == NetworkMode.HOTSPOT) {
+                            "电脑连接手机热点后访问共享服务。"
+                        } else {
+                            "手机和电脑连接同一 Wi‑Fi 后访问共享服务。路由器需允许设备互访。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Button(
+                            enabled = selectedNetworkMode != settings.networkMode,
+                            onClick = {
+                                scope.launch {
+                                    settingsRepository.updateNetworkMode(selectedNetworkMode)
+                                    val label = if (selectedNetworkMode == NetworkMode.WIFI) "Wi‑Fi 模式" else "热点模式"
+                                    Toast.makeText(context, "已应用$label", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        ) {
+                            Text("应用")
+                        }
+                    }
+                }
+            }
+
             // 1. 运行模式卡片（常规 | ROOT）
             item {
                 SettingsSection(title = "运行模式") {
@@ -373,6 +425,22 @@ fun SettingsPage(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val networkMappingHint = when (selectedNetworkMode) {
+                            NetworkMode.HOTSPOT -> when (selectedRootMapping) {
+                                RootMappingMode.MDNS -> "电脑连接手机热点后，可通过 .local 域名访问。"
+                                RootMappingMode.FIXED_IP -> "电脑连接手机热点后，可通过设置的固定 IP 访问。"
+                            }
+                            NetworkMode.WIFI -> when (selectedRootMapping) {
+                                RootMappingMode.MDNS -> "手机和电脑连接同一 Wi‑Fi 后，可通过 .local 域名访问。若域名无法解析，请使用首页显示的 IP 地址。"
+                                RootMappingMode.FIXED_IP -> "请选择与手机当前 Wi‑Fi 地址同网段的空闲 IP，优先使用路由器 DHCP 地址池以外的地址，减少地址冲突。"
+                            }
+                        }
+                        Text(
+                            text = networkMappingHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(modifier = Modifier.height(12.dp))
 
                         when (selectedRootMapping) {
@@ -457,9 +525,11 @@ fun SettingsPage(
                                 }
                                 Spacer(modifier = Modifier.height(10.dp))
                                 OutlinedTextField(
-                                    value = fixedIpText,
-                                    onValueChange = { fixedIpText = it },
-                                    label = { Text("固定热点 IP 地址") },
+                                    value = if (selectedNetworkMode == NetworkMode.WIFI) wifiFixedIpText else fixedIpText,
+                                    onValueChange = {
+                                        if (selectedNetworkMode == NetworkMode.WIFI) wifiFixedIpText = it else fixedIpText = it
+                                    },
+                                    label = { Text(if (selectedNetworkMode == NetworkMode.WIFI) "固定 Wi‑Fi IP 地址" else "固定热点 IP 地址") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -516,7 +586,7 @@ fun SettingsPage(
 
                                 RootMappingMode.FIXED_IP ->
                                     fixedIpProtocol != settings.fixedIpProtocol ||
-                                        fixedIpText.trim() != settings.fixedIpAddress ||
+                                        (if (selectedNetworkMode == NetworkMode.WIFI) wifiFixedIpText else fixedIpText).trim() != settings.activeFixedIpAddress ||
                                         if (fixedIpProtocol == RootTransportProtocol.SMB) {
                                             smbShareName.trim() != settings.smbShareName ||
                                                 smbForward445 != settings.smbForwardPort445
@@ -531,11 +601,15 @@ fun SettingsPage(
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Button(
-                                enabled = hasRootMappingChanges && !isCheckingFixedIp,
+                                enabled = hasRootMappingChanges && !isCheckingFixedIp && selectedNetworkMode == settings.networkMode,
                                 onClick = {
                                     val mPort = mdnsPortText.toIntOrNull()
                                     val fPort = fixedIpPortText.toIntOrNull()
-                                    val trimmedFixedIp = fixedIpText.trim()
+                                    val trimmedFixedIp = if (selectedNetworkMode == NetworkMode.WIFI) {
+                                        wifiFixedIpText.trim()
+                                    } else {
+                                        fixedIpText.trim()
+                                    }
                                     if (selectedRootMapping == RootMappingMode.MDNS && mdnsProtocol == RootTransportProtocol.FTP && (mPort == null || mPort !in 1024..65535)) {
                                         Toast.makeText(context, "mDNS 端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
                                         return@Button
@@ -561,7 +635,10 @@ fun SettingsPage(
                                                 mdnsHostName = mdnsHostName.trim(),
                                                 mdnsPort = mPort ?: settings.mdnsPort,
                                                 mdnsProtocol = mdnsProtocol,
-                                                fixedIpAddress = trimmedFixedIp,
+                                                fixedIpAddress = if (selectedRootMapping == RootMappingMode.FIXED_IP && selectedNetworkMode == NetworkMode.HOTSPOT)
+                                                    trimmedFixedIp else settings.fixedIpAddress,
+                                                wifiFixedIpAddress = if (selectedRootMapping == RootMappingMode.FIXED_IP && selectedNetworkMode == NetworkMode.WIFI)
+                                                    trimmedFixedIp else settings.wifiFixedIpAddress,
                                                 fixedIpPort = fPort ?: settings.fixedIpPort,
                                                 fixedIpForwardPort21 = fixedIpForward21,
                                                 fixedIpProtocol = fixedIpProtocol
@@ -570,7 +647,7 @@ fun SettingsPage(
                                         }
                                     }
 
-                                    if (selectedRootMapping == RootMappingMode.FIXED_IP) {
+                                    if (selectedRootMapping == RootMappingMode.FIXED_IP && selectedNetworkMode == NetworkMode.HOTSPOT) {
                                         scope.launch {
                                             isCheckingFixedIp = true
                                             val inUse = try {
@@ -818,12 +895,15 @@ fun SettingsPage(
 
                     SwitchRow(
                         title = "无设备连接热点时自动暂停",
-                        subtitle = if (settings.runMode == RunMode.ROOT) {
+                        subtitle = if (settings.networkMode == NetworkMode.WIFI) {
+                            "此设置仅适用于热点模式，Wi‑Fi 模式不会按热点连接设备数自动暂停"
+                        } else if (settings.runMode == RunMode.ROOT) {
                             "检测到热点连接设备数为 0 时自动暂停映射服务，有电脑连接热点时自动恢复"
                         } else {
                             "检测到热点连接设备数为 0 时自动暂停映射服务，有电脑连接热点时自动恢复（常规模式无效）"
                         },
                         checked = settings.autoPauseWhenNoHotspotClients,
+                        enabled = settings.networkMode == NetworkMode.HOTSPOT,
                         onCheckedChange = { enabled ->
                             scope.launch { settingsRepository.updateAutoPauseWhenNoHotspotClients(enabled) }
                         }
@@ -938,7 +1018,7 @@ fun SettingsPage(
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = "查看服务启停、热点状态及连接日志，支持右上角保存",
+                                text = "查看服务启停、网络状态及连接日志，支持右上角保存",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

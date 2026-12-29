@@ -7,6 +7,7 @@ import com.lff.transport.core.log.AppLogger
 import com.lff.transport.core.root.RootShellHelper
 import com.lff.transport.core.vfs.VirtualFileSystem
 import com.lff.transport.data.model.AppSettings
+import com.lff.transport.data.model.NetworkMode
 import com.lff.transport.data.model.RootTransportProtocol
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
@@ -23,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.InetAddress
+import java.net.NetworkInterface
 import javax.jmdns.JmDNS
 import javax.jmdns.ServiceInfo
 
@@ -104,6 +106,7 @@ class MdnsRootEngine(
     private var jmdns: JmDNS? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var multicastRouteAdded = false
+    private var multicastRuleAdded = false
 
     private val cleanHost = initialSettings.mdnsHostName
         .trim()
@@ -114,11 +117,15 @@ class MdnsRootEngine(
 
     private val smbPort = if (initialSettings.smbForwardPort445) 445 else 4450
     override val activePort: Int = if (useSmb) smbPort else initialSettings.mdnsPort
-    override val mappingAddress: String = if (useSmb) {
-        "\\\\$cleanHost.local\\$shareName"
+    private fun addressFor(host: String) = if (useSmb) {
+        "\\\$host\$shareName"
     } else {
-        "ftp://$cleanHost.local:${initialSettings.mdnsPort}"
+        "ftp://$host:${initialSettings.mdnsPort}"
     }
+
+    override val mappingAddress: String
+        get() = addressFor(jmdns?.hostName?.trimEnd('.')?.takeIf { it.isNotBlank() } ?: "$cleanHost.local")
+    val fallbackAddress: String = addressFor(hotspot.ipAddress)
 
     override suspend fun start(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -126,7 +133,7 @@ class MdnsRootEngine(
                 error("未获取到 ROOT 权限，无法启动 mDNS 映射")
             }
 
-            // 获取系统组播锁并在热点网卡配置组播路由与 UDP 5353 放行
+            // 获取系统组播锁并仅添加本引擎需要的组播规则
             val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             multicastLock = wifiManager.createMulticastLock("TransportMdnsLock").apply {
                 setReferenceCounted(false)
@@ -135,22 +142,30 @@ class MdnsRootEngine(
 
             if (hotspot.interfaceName.isNotBlank()) {
                 val iface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
-                val routeRes = RootShellHelper.exec(
-                    "ip route replace 224.0.0.0/4 dev '$iface'",
-                    "iptables -C INPUT -i '$iface' -p udp --dport 5353 -j ACCEPT 2>/dev/null || iptables -I INPUT -i '$iface' -p udp --dport 5353 -j ACCEPT"
+                if (initialSettings.networkMode != NetworkMode.WIFI) {
+                    val routeRes = RootShellHelper.exec(
+                        "if ip route show 224.0.0.0/4 dev '$iface' 2>/dev/null | grep -q .; then echo ROUTE_EXISTS; elif ip route add 224.0.0.0/4 dev '$iface'; then echo ROUTE_ADDED; else echo ROUTE_FAILED; fi"
+                    )
+                    multicastRouteAdded = routeRes.out.any { it.trim() == "ROUTE_ADDED" }
+                    if (!routeRes.isSuccess || routeRes.out.any { it.trim() == "ROUTE_FAILED" }) error("无法配置热点组播路由")
+                }
+                val ruleRes = RootShellHelper.exec(
+                    "if iptables -C INPUT -i '$iface' -p udp --dport 5353 -j ACCEPT 2>/dev/null; then echo RULE_EXISTS; elif iptables -I INPUT -i '$iface' -p udp --dport 5353 -j ACCEPT; then echo RULE_ADDED; else echo RULE_FAILED; fi"
                 )
-                multicastRouteAdded = routeRes.isSuccess
+                multicastRuleAdded = ruleRes.out.any { it.trim() == "RULE_ADDED" }
+                if (!ruleRes.isSuccess || ruleRes.out.any { it.trim() == "RULE_FAILED" }) error("无法开放 mDNS 组播端口")
             }
 
             if (useSmb) {
-                val extraCleanup = if (hotspot.interfaceName.isNotBlank()) {
-                    val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
-                    listOf(
-                        "ip route del 224.0.0.0/4 dev '$escIface' 2>/dev/null || true",
-                        "iptables -D INPUT -i '$escIface' -p udp --dport 5353 -j ACCEPT 2>/dev/null || true"
-                    )
-                } else {
-                    emptyList()
+                val extraCleanup = buildList {
+                    if (multicastRouteAdded && hotspot.interfaceName.isNotBlank()) {
+                        val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
+                        add("ip route del 224.0.0.0/4 dev '$escIface' 2>/dev/null || true")
+                    }
+                    if (multicastRuleAdded && hotspot.interfaceName.isNotBlank()) {
+                        val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
+                        add("iptables -D INPUT -i '$escIface' -p udp --dport 5353 -j ACCEPT 2>/dev/null || true")
+                    }
                 }
                 val smb = SmbRootEngine(
                     context = context,
@@ -184,6 +199,7 @@ class MdnsRootEngine(
 
             val addr = InetAddress.getByName(hotspot.ipAddress)
             val mdns = JmDNS.create(addr, cleanHost)
+            jmdns = mdns
             val serviceType = if (useSmb) "_smb._tcp.local." else "_ftp._tcp.local."
             val servicePort = if (useSmb) smbPort else initialSettings.mdnsPort
             val serviceInfo = ServiceInfo.create(
@@ -193,7 +209,6 @@ class MdnsRootEngine(
                 "path=/"
             )
             mdns.registerService(serviceInfo)
-            jmdns = mdns
             AppLogger.info(TAG, "mDNS 广播已启动: $mappingAddress -> ${hotspot.ipAddress}:$servicePort")
         }.onFailure {
             stop()
@@ -216,11 +231,14 @@ class MdnsRootEngine(
         smbEngine = null
         if (hotspot.interfaceName.isNotBlank()) {
             val iface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
-            RootShellHelper.exec(
-                "ip route del 224.0.0.0/4 dev '$iface' 2>/dev/null || true",
-                "iptables -D INPUT -i '$iface' -p udp --dport 5353 -j ACCEPT 2>/dev/null || true"
-            )
-            multicastRouteAdded = false
+            if (multicastRouteAdded) {
+                RootShellHelper.exec("ip route del 224.0.0.0/4 dev '$iface' 2>/dev/null || true")
+                multicastRouteAdded = false
+            }
+            if (multicastRuleAdded) {
+                RootShellHelper.exec("iptables -D INPUT -i '$iface' -p udp --dport 5353 -j ACCEPT 2>/dev/null || true")
+                multicastRuleAdded = false
+            }
         }
         runCatching {
             if (multicastLock?.isHeld == true) multicastLock?.release()
@@ -249,9 +267,13 @@ class FixedIpRootEngine(
     private var ftpServer: FtpShareServer? = null
     private var smbEngine: SmbRootEngine? = null
     private var port21Forwarded = false
-    private var fixedIpAdded = false
+    private var fixedAddressAdded = false
+    private var fixedRouteAdded = false
+    private var fixedInputRuleAdded = false
 
-    private val targetIp = initialSettings.fixedIpAddress.trim().ifBlank { "192.168.43.1" }
+    private val targetIp = initialSettings.activeFixedIpAddress.trim().ifBlank {
+        if (initialSettings.networkMode == NetworkMode.WIFI) "" else "192.168.43.1"
+    }
     private val useSmb = initialSettings.fixedIpProtocol == RootTransportProtocol.SMB
     private val shareName = initialSettings.smbShareName.trim().ifBlank { "Transport" }
 
@@ -269,34 +291,58 @@ class FixedIpRootEngine(
             if (!RootShellHelper.requestRootAccess()) {
                 error("未获取到 ROOT 权限，无法应用固定 IP")
             }
-            val iface = hotspot.interfaceName.ifBlank { error("未识别到热点网卡，无法配置固定 IP") }
-            val parts = targetIp.split(".")
-            if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) {
+            if (targetIp.isBlank()) {
+                error("请先在设置中填写 Wi-Fi 固定 IP 地址")
+            }
+            val addressParts = targetIp.split('.')
+            if (addressParts.size != 4 || addressParts.any { part -> part.toIntOrNull()?.let { it in 0..255 } != true }) {
                 error("固定 IP 地址格式无效: $targetIp")
             }
+            val iface = hotspot.interfaceName.ifBlank { error("未识别到共享网卡，无法配置固定 IP") }
+            validateAddressNotOnAnotherInterface(targetIp, iface)
             val escIface = RootShellHelper.escapeSingleQuotes(iface)
 
-            // 保留热点原网关地址避免已连设备断网，在热点接口无损叠加 /32 固定 IP 并放行访问
+            // 保留网卡现有地址和默认路由，仅添加尚未配置的固定地址与防火墙规则
             val setupScript = """
-                ip addr replace $targetIp/32 dev '$escIface'
-                ip route replace local $targetIp/32 dev '$escIface' table local 2>/dev/null || true
-                iptables -C INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || iptables -I INPUT -i '$escIface' -d $targetIp -j ACCEPT
+                if ip -4 addr show dev '$escIface' | grep -Fq 'inet $targetIp/'; then
+                  echo ADDRESS_EXISTS
+                elif ip addr add $targetIp/32 dev '$escIface'; then
+                  echo ADDRESS_ADDED
+                else
+                  echo ADDRESS_FAILED
+                fi
+                if ip route show table local $targetIp/32 dev '$escIface' 2>/dev/null | grep -q .; then
+                  echo ROUTE_EXISTS
+                elif ip route add local $targetIp/32 dev '$escIface' table local; then
+                  echo ROUTE_ADDED
+                else
+                  echo ROUTE_FAILED
+                fi
+                if [ '$useSmb' = 'false' ]; then
+                  if iptables -C INPUT -i '$escIface' -d $targetIp -p tcp --dport ${initialSettings.fixedIpPort} -j ACCEPT 2>/dev/null; then
+                    echo RULE_EXISTS
+                  elif iptables -I INPUT -i '$escIface' -d $targetIp -p tcp --dport ${initialSettings.fixedIpPort} -j ACCEPT; then
+                    echo RULE_ADDED
+                  else
+                    echo RULE_FAILED
+                  fi
+                fi
             """.trimIndent()
 
             val res = RootShellHelper.exec(setupScript)
-            if (!res.isSuccess) {
+            fixedAddressAdded = res.out.any { it.trim() == "ADDRESS_ADDED" }
+            fixedRouteAdded = res.out.any { it.trim() == "ROUTE_ADDED" }
+            fixedInputRuleAdded = res.out.any { it.trim() == "RULE_ADDED" }
+            if (!res.isSuccess || res.out.any { it.trim().endsWith("_FAILED") }) {
                 error("配置固定 IP 失败，请检查运行日志")
             }
-            fixedIpAdded = true
-            AppLogger.info(TAG, "已无损绑定固定热点 IP ($iface += $targetIp/32)")
+            AppLogger.info(TAG, "已在 $iface 配置固定 IP $targetIp")
 
             if (useSmb) {
                 val extraCleanup = buildList {
-                    add("iptables -D INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || true")
-                    if (targetIp != hotspot.ipAddress) {
-                        add("ip route del local $targetIp/32 dev '$escIface' table local 2>/dev/null || true")
-                        add("ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true")
-                    }
+                    if (fixedInputRuleAdded) add("iptables -D INPUT -i '$escIface' -d $targetIp -p tcp --dport ${initialSettings.fixedIpPort} -j ACCEPT 2>/dev/null || true")
+                    if (fixedRouteAdded) add("ip route del local $targetIp/32 dev '$escIface' table local 2>/dev/null || true")
+                    if (fixedAddressAdded) add("ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true")
                 }
                 val smb = SmbRootEngine(
                     context = context,
@@ -329,13 +375,14 @@ class FixedIpRootEngine(
                 ftpServer = ftp
 
                 if (initialSettings.fixedIpForwardPort21 && initialSettings.fixedIpPort != 21) {
-                    val natRule = "PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${initialSettings.fixedIpPort}"
+                    val natRule = "PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j DNAT --to-destination $targetIp:${initialSettings.fixedIpPort}"
                     val fwd = RootShellHelper.exec(
-                        "iptables -t nat -C $natRule 2>/dev/null || iptables -t nat -A $natRule"
+                        "if iptables -t nat -C $natRule 2>/dev/null; then echo RULE_EXISTS; elif iptables -t nat -A $natRule; then echo RULE_ADDED; else echo RULE_FAILED; fi"
                     )
-                    port21Forwarded = fwd.isSuccess
+                    port21Forwarded = fwd.out.any { it.trim() == "RULE_ADDED" }
+                    if (!fwd.isSuccess || fwd.out.any { it.trim() == "RULE_FAILED" }) error("无法配置 FTP 21 端口转发")
                     if (port21Forwarded) {
-                        AppLogger.info(TAG, "已启用 21 -> ${initialSettings.fixedIpPort} 端口转发")
+                        AppLogger.info(TAG, "已启用 21 -> $targetIp:${initialSettings.fixedIpPort} 端口转发")
                     }
                 }
             }
@@ -357,23 +404,34 @@ class FixedIpRootEngine(
             val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
             if (port21Forwarded) {
                 RootShellHelper.exec(
-                    "iptables -t nat -D PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j REDIRECT --to-ports ${initialSettings.fixedIpPort} 2>/dev/null"
+                    "iptables -t nat -D PREROUTING -i '$escIface' -d $targetIp -p tcp --dport 21 -j DNAT --to-destination $targetIp:${initialSettings.fixedIpPort} 2>/dev/null"
                 )
                 port21Forwarded = false
             }
-            if (fixedIpAdded) {
-                val cleanupCmds = mutableListOf(
-                    "iptables -D INPUT -i '$escIface' -d $targetIp -j ACCEPT 2>/dev/null || true"
-                )
-                if (targetIp != hotspot.ipAddress) {
-                    cleanupCmds += "ip route del local $targetIp/32 dev '$escIface' table local 2>/dev/null || true"
-                    cleanupCmds += "ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true"
+            if (fixedAddressAdded || fixedRouteAdded || fixedInputRuleAdded) {
+                val cleanupCmds = buildList {
+                    if (fixedInputRuleAdded) add("iptables -D INPUT -i '$escIface' -d $targetIp -p tcp --dport ${initialSettings.fixedIpPort} -j ACCEPT 2>/dev/null || true")
+                    if (fixedRouteAdded) add("ip route del local $targetIp/32 dev '$escIface' table local 2>/dev/null || true")
+                    if (fixedAddressAdded) add("ip addr del $targetIp/32 dev '$escIface' 2>/dev/null || true")
                 }
-                RootShellHelper.exec(*cleanupCmds.toTypedArray())
-                fixedIpAdded = false
+                if (cleanupCmds.isNotEmpty()) RootShellHelper.exec(*cleanupCmds.toTypedArray())
+                fixedAddressAdded = false
+                fixedRouteAdded = false
+                fixedInputRuleAdded = false
             }
         }
         AppLogger.info(TAG, "固定 IP 映射已停止")
+    }
+
+    private fun validateAddressNotOnAnotherInterface(target: String, interfaceName: String) {
+        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return
+        while (interfaces.hasMoreElements()) {
+            val existingInterface = interfaces.nextElement()
+            if (existingInterface.name == interfaceName) continue
+            if (existingInterface.interfaceAddresses.any { it.address.hostAddress == target }) {
+                error("固定 IP 已配置在其他网卡上")
+            }
+        }
     }
 }
 
@@ -531,9 +589,12 @@ class SmbRootEngine(
                 if (hotspot.interfaceName.isNotBlank()) {
                     val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
                     val fwd = RootShellHelper.exec(
-                        "iptables -C INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || iptables -I INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT"
+                        "if iptables -C INPUT -i '$escIface' -d $bindIp -p tcp --dport $listenPort -j ACCEPT 2>/dev/null; then echo RULE_EXISTS; elif iptables -I INPUT -i '$escIface' -d $bindIp -p tcp --dport $listenPort -j ACCEPT; then echo RULE_ADDED; else echo RULE_FAILED; fi"
                     )
-                    portRuleAdded = fwd.isSuccess
+                    portRuleAdded = fwd.out.any { it.trim() == "RULE_ADDED" }
+                    if (!fwd.isSuccess || fwd.out.any { it.trim() == "RULE_FAILED" }) {
+                        error("无法开放 SMB 端口")
+                    }
                 }
                 startAppExitWatchdog(listenPort)
                 startClientMonitor(listenPort)
@@ -568,7 +629,7 @@ class SmbRootEngine(
         if (portRuleAdded && hotspot.interfaceName.isNotBlank()) {
             val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
             RootShellHelper.exec(
-                "iptables -D INPUT -i '$escIface' -p tcp --dport $activeListenPort -j ACCEPT 2>/dev/null || true"
+                "iptables -D INPUT -i '$escIface' -d $bindIp -p tcp --dport $activeListenPort -j ACCEPT 2>/dev/null || true"
             )
             portRuleAdded = false
         }
@@ -592,7 +653,9 @@ class SmbRootEngine(
         cleanupLines += buildStopAllSmbdScript()
         if (hotspot.interfaceName.isNotBlank()) {
             val escIface = RootShellHelper.escapeSingleQuotes(hotspot.interfaceName)
-            cleanupLines += "iptables -D INPUT -i '$escIface' -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || true"
+            if (portRuleAdded) {
+                cleanupLines += "iptables -D INPUT -i '$escIface' -d $bindIp -p tcp --dport $listenPort -j ACCEPT 2>/dev/null || true"
+            }
         }
         cleanupLines += extraCleanupCommands
         cleanupLines += "find '$escShareRoot' -type l -delete 2>/dev/null || true"

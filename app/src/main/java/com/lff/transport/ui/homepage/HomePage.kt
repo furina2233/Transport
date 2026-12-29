@@ -27,18 +27,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -50,17 +44,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.lff.transport.core.hotspot.HotspotMonitor
-import com.lff.transport.core.hotspot.IpConflictChecker
+import com.lff.transport.data.model.NetworkMode
 import com.lff.transport.data.model.AppSettings
-import com.lff.transport.data.model.RootMappingMode
-import com.lff.transport.data.model.RunMode
 import com.lff.transport.data.model.ServiceRuntimeState
 import com.lff.transport.service.TransportServiceController
 import com.lff.transport.ui.components.PaperPlaneBreathingIcon
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 主页：巨大的启动/停止按钮与服务运行状态展示
@@ -72,11 +60,7 @@ fun HomePage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var showHotspotDialog by remember { mutableStateOf(false) }
-    var conflictIpToConfirm by remember { mutableStateOf<String?>(null) }
-    var isCheckingStart by remember { mutableStateOf(false) }
-    val isBusy = runtimeState.isTransitioning || isCheckingStart
+    val isBusy = runtimeState.isTransitioning
 
     Column(
         modifier = modifier
@@ -115,28 +99,7 @@ fun HomePage(
                     if (runtimeState.isRunning) {
                         TransportServiceController.stopService(context)
                     } else {
-                        scope.launch {
-                            isCheckingStart = true
-                            try {
-                                val hotspot = withContext(Dispatchers.IO) {
-                                    HotspotMonitor.getHotspotInfo(context)
-                                }
-                                if (!hotspot.isEnabled) {
-                                    showHotspotDialog = true
-                                    return@launch
-                                }
-                                if (settings.runMode == RunMode.ROOT && settings.rootMappingMode == RootMappingMode.FIXED_IP) {
-                                    val targetIp = settings.fixedIpAddress.trim()
-                                    if (IpConflictChecker.isIpInUseByOtherDevice(targetIp)) {
-                                        conflictIpToConfirm = targetIp
-                                        return@launch
-                                    }
-                                }
-                                TransportServiceController.startService(context)
-                            } finally {
-                                isCheckingStart = false
-                            }
-                        }
+                        TransportServiceController.startService(context)
                     }
                 }
             ) {
@@ -189,7 +152,6 @@ fun HomePage(
 
             Text(
                 text = when {
-                    isCheckingStart -> "正在检测网络..."
                     runtimeState.isTransitioning && runtimeState.isRunning -> "正在停止..."
                     runtimeState.isTransitioning -> "正在启动..."
                     runtimeState.isRunning -> "点击停止"
@@ -212,41 +174,17 @@ fun HomePage(
                 )
             } else if (runtimeState.isRunning) {
                 Text(
-                    text = "服务运行中：",
+                    text = if (settings.networkMode == NetworkMode.WIFI) "Wi-Fi 共享中" else "热点共享中",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    modifier = Modifier.clickable {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Transport", runtimeState.mappingAddress))
-                        Toast.makeText(context, "已复制映射地址", Toast.LENGTH_SHORT).show()
+                listOf(runtimeState.mappingAddress, runtimeState.fallbackAddress)
+                    .filter { it.isNotBlank() }.distinct().forEach { address ->
+                        AddressButton(address)
+                        Spacer(modifier = Modifier.height(6.dp))
                     }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = runtimeState.mappingAddress,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = "复制地址",
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
             } else {
                 Text(
                     text = "服务未运行",
@@ -265,42 +203,38 @@ fun HomePage(
             }
         }
     }
+}
 
-    if (showHotspotDialog) {
-        AlertDialog(
-            onDismissRequest = { showHotspotDialog = false },
-            title = { Text("未开启手机热点") },
-            text = { Text("当前未检测到已开启的手机热点，请先打开个人热点后再启动文件映射服务。") },
-            confirmButton = {
-                TextButton(onClick = { showHotspotDialog = false }) {
-                    Text("确定")
-                }
-            }
-        )
-    }
-
-    conflictIpToConfirm?.let { conflictIp ->
-        AlertDialog(
-            onDismissRequest = { conflictIpToConfirm = null },
-            title = { Text("固定 IP 已被占用") },
-            text = {
-                Text("检测到局域网内已有其他设备正在使用 $conflictIp，直接启动可能导致网络冲突或无法访问。建议前往设置页更换其他 IP 地址。")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        conflictIpToConfirm = null
-                        TransportServiceController.startService(context)
-                    }
-                ) {
-                    Text("仍要启动")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { conflictIpToConfirm = null }) {
-                    Text("取消")
-                }
-            }
-        )
+@Composable
+private fun AddressButton(address: String) {
+    val context = LocalContext.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        modifier = Modifier.clickable {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Transport", address))
+            Toast.makeText(context, "已复制映射地址", Toast.LENGTH_SHORT).show()
+        }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = address,
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = "复制地址",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
     }
 }

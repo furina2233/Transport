@@ -9,7 +9,9 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
 import com.lff.transport.R
-import com.lff.transport.core.hotspot.HotspotMonitor
+import android.app.PendingIntent
+import android.content.Intent
+import com.lff.transport.MainActivity
 import com.lff.transport.data.model.ServiceRuntimeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
 
 /**
  * 系统控制中心快捷开关磁贴：支持下拉面板一键启动或停止文件映射服务，并实时同步运行状态
@@ -97,18 +99,23 @@ class TransportTileService : TileService() {
             TransportServiceController.stopService(applicationContext)
             updateTileUi(TransportServiceController.state.value)
         } else {
+            TransportServiceController.startService(applicationContext)
             tileScope.launch {
-                val hotspot = withContext(Dispatchers.IO) {
-                    HotspotMonitor.getHotspotInfo(applicationContext)
-                }
-                if (!hotspot.isEnabled) {
-                    Toast.makeText(applicationContext, "请先开启手机个人热点", Toast.LENGTH_SHORT).show()
-                    updateTileUi(TransportServiceController.state.value)
-                } else {
-                    TransportServiceController.startService(applicationContext)
-                    updateTileUi(TransportServiceController.state.value)
-                }
+                TransportServiceController.state.first { !it.isTransitioning }
+                if (TransportServiceController.conflict.value != null) openConfirmation()
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openConfirmation() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            startActivityAndCollapse(PendingIntent.getActivity(this, 1, intent, PendingIntent.FLAG_IMMUTABLE))
+        } else {
+            startActivityAndCollapse(intent)
         }
     }
 

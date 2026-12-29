@@ -11,6 +11,14 @@ enum class RunMode {
 }
 
 /**
+ * 服务使用的局域网网络模式
+ */
+enum class NetworkMode {
+    HOTSPOT,
+    WIFI
+}
+
+/**
  * ROOT 模式下的映射方式
  */
 enum class RootMappingMode {
@@ -71,6 +79,7 @@ enum class IdleTimeoutOption(val minutes: Int, val label: String) {
  */
 data class AppSettings(
     val runMode: RunMode = RunMode.NORMAL,
+    val networkMode: NetworkMode = NetworkMode.HOTSPOT,
     val rootMappingMode: RootMappingMode = RootMappingMode.FIXED_IP,
     // 常规模式自定义 FTP 端口
     val ftpPort: Int = 2121,
@@ -103,12 +112,16 @@ data class AppSettings(
     val mdnsProtocol: RootTransportProtocol = RootTransportProtocol.SMB,
     // ROOT - 固定 IP 设置
     val fixedIpAddress: String = "192.168.43.1",
+    val wifiFixedIpAddress: String = "",
     val fixedIpPort: Int = 2121,
     val fixedIpForwardPort21: Boolean = false,
     val fixedIpProtocol: RootTransportProtocol = RootTransportProtocol.SMB,
     // 远程连接挂载方式（SAF / FUSE）
     val remoteMountMode: RemoteMountMode = RemoteMountMode.SAF
-)
+) {
+    val activeFixedIpAddress: String
+        get() = if (networkMode == NetworkMode.WIFI) wifiFixedIpAddress else fixedIpAddress
+}
 
 /**
  * 虚拟目录节点类型
@@ -152,7 +165,8 @@ data class ServiceRuntimeState(
     val mappingAddress: String = "",
     val activePort: Int = 0,
     val activeClientCount: Int = 0,
-    val statusMessage: String = ""
+    val statusMessage: String = "",
+    val fallbackAddress: String = ""
 )
 
 /**
