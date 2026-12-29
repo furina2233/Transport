@@ -34,9 +34,8 @@ object HotspotMonitor {
     /**
      * 综合检测热点是否开启，并尝试获取热点接口名与 IPv4 地址
      */
-    fun getHotspotInfo(context: Context): HotspotInfo {
+    fun getHotspotInfo(context: Context, clients: Set<String>): HotspotInfo {
         val apEnabledByReflection = isWifiApEnabledByReflection(context)
-        val clients = WifiLink.interfaces(context)
         val candidate = findHotspotInterface(clients)
 
         if (candidate != null) {

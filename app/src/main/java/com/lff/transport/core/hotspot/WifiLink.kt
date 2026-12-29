@@ -1,7 +1,5 @@
 package com.lff.transport.core.hotspot
 
-import android.content.Context
-import android.net.ConnectivityManager
 import android.net.Network
 import android.net.LinkProperties
 import android.net.NetworkCapabilities
@@ -41,27 +39,6 @@ data class WifiLink(
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-
-        // 启动时枚举非默认 Wi-Fi，运行期间由网络回调跟踪选定连接。
-        private fun ConnectivityManager.wifiNetworks() = allNetworks.filter {
-            val caps = getNetworkCapabilities(it)
-            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-        }
-
-        fun interfaces(context: Context): Set<String> {
-            val cm = context.getSystemService(ConnectivityManager::class.java)
-            return cm.wifiNetworks().mapNotNull { cm.getLinkProperties(it)?.interfaceName }.toSet()
-        }
-
-        fun current(context: Context, expected: Network? = null): WifiLink? {
-            val cm = context.getSystemService(ConnectivityManager::class.java)
-            val networks = cm.wifiNetworks()
-            val network = if (expected != null) networks.find { it == expected }
-                else cm.activeNetwork?.takeIf { it in networks } ?: networks.singleOrNull()
-            network ?: return null
-            return from(network, cm.getLinkProperties(network) ?: return null)
-        }
 
         fun from(network: Network, props: LinkProperties): WifiLink? {
             val iface = props.interfaceName?.takeIf { it.isNotBlank() } ?: return null

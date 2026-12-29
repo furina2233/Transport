@@ -47,6 +47,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -150,6 +152,7 @@ class TransportForegroundService : Service() {
     private var currentEngine: ShareEngine? = null
     private var engineSession = 0L
     private var wifiLink: WifiLink? = null
+    private val wifiProperties = MutableStateFlow<Map<Network, LinkProperties>>(emptyMap())
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var stopping = false
     private var hotspotReceiver: BroadcastReceiver? = null
@@ -203,6 +206,10 @@ class TransportForegroundService : Service() {
                 TransportServiceController.updateState(ServiceRuntimeState(isTransitioning = true), applicationContext)
                 settingsSyncJob?.cancel()
                 treeSyncJob?.cancel()
+                if (networkCallback == null && !registerWifiMonitor()) {
+                    stopEngineAndSelfLocked("无法监听 Wi-Fi 连接变化，服务已停止")
+                    return@withLock
+                }
                 val settingsRepo = SettingsRepository(applicationContext)
                 val treeRepo = VirtualTreeRepository(applicationContext)
                 val settings = settingsRepo.getSnapshot()
@@ -252,14 +259,22 @@ class TransportForegroundService : Service() {
                 currentEngine = null
                 releaseLocks()
                 val wifi = settings.networkMode == NetworkMode.WIFI
-                val link = if (wifi) WifiLink.current(applicationContext, previousWifi?.network) else null
+                val link = when {
+                    !wifi -> null
+                    previousWifi != null -> currentWifi(previousWifi.network)
+                    else -> awaitWifi()
+                }
                 if (wifi && link == null) {
                     val msg = if (previousWifi != null) "Wi-Fi 连接已断开或切换，请手动重新启动服务"
                         else "请连接 Wi-Fi 并确认手机已获取 IPv4 地址"
                     stopEngineAndSelfLocked(msg)
                     return@withLock
                 }
-                val hotspot = link?.info ?: HotspotMonitor.getHotspotInfo(applicationContext)
+                // 热点和 Wi-Fi 可能共用 wlan 系列网卡名，首次探测时先接收已有的客户端接口。
+                if (!wifi && wifiProperties.value.isEmpty() && hotspotInfo().interfaceName.startsWith("wlan")) {
+                    withTimeoutOrNull(500L) { wifiProperties.first { it.isNotEmpty() } }
+                }
+                val hotspot = link?.info ?: hotspotInfo()
                 if (!hotspot.isEnabled || hotspot.ipAddress.isBlank()) {
                     stopEngineAndSelfLocked("请先开启手机热点并确认已获取热点 IP 地址")
                     return@withLock
@@ -272,7 +287,7 @@ class TransportForegroundService : Service() {
                     stopEngineAndSelfLocked(problem)
                     return@withLock
                 }
-                if (link != null && WifiLink.current(applicationContext, link.network) != link) {
+                if (link != null && currentWifi(link.network) != link) {
                     stopEngineAndSelfLocked("Wi-Fi 连接已变化，请重新启动服务")
                     return@withLock
                 }
@@ -356,7 +371,11 @@ class TransportForegroundService : Service() {
                 }
 
                 currentEngine = engine
-                if (link != null && WifiLink.current(applicationContext, link.network) != link) {
+                if (link == null && wifiProperties.value.values.any { it.interfaceName == hotspot.interfaceName }) {
+                    stopEngineAndSelfLocked("热点网卡已切换为 Wi-Fi，服务已停止")
+                    return@withLock
+                }
+                if (link != null && currentWifi(link.network) != link) {
                     stopEngineAndSelfLocked("Wi-Fi 连接已变化，请重新启动服务")
                     return@withLock
                 }
@@ -446,44 +465,62 @@ class TransportForegroundService : Service() {
         guardJob?.cancel()
         guardJob = null
         unregisterHotspotReceiver()
-        networkCallback?.let { callback ->
-            runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback) }
+    }
+
+    /** Wi-Fi 即使没有外网也可能用于共享，跟踪所有匹配的连接，重载期间保留网络标识。 */
+    private fun registerWifiMonitor(): Boolean {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                if (networkCallback !== this) return
+                wifiProperties.value = wifiProperties.value - network
+                if (guardJob != null && wifiLink?.network == network) {
+                    stopSharingAndSelf("Wi-Fi 已断开或切换，服务已停止")
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+                if (networkCallback !== this) return
+                wifiProperties.value = wifiProperties.value + (network to properties)
+                val link = wifiLink ?: return
+                if (guardJob != null && network == link.network && WifiLink.from(network, properties) != link) {
+                    AppLogger.info(TAG, "Wi-Fi 接口或地址变化，重新绑定服务")
+                    startSharing()
+                }
+            }
         }
-        networkCallback = null
+        return try {
+            getSystemService(ConnectivityManager::class.java)
+                .registerNetworkCallback(WifiLink.request, callback, android.os.Handler(mainLooper))
+            networkCallback = callback
+            true
+        } catch (e: RuntimeException) {
+            AppLogger.warn(TAG, "注册 Wi-Fi 监听失败：${e.message}")
+            false
+        }
+    }
+
+    private fun currentWifi(network: Network): WifiLink? =
+        wifiProperties.value[network]?.let { WifiLink.from(network, it) }
+
+    private suspend fun awaitWifi(): WifiLink? {
+        // 注册回调后系统异步发送已有连接，等待可用的 IPv4 地址。
+        val cm = getSystemService(ConnectivityManager::class.java)
+        return withTimeoutOrNull(1500L) {
+            wifiProperties.mapNotNull { links ->
+                val preferred = cm.activeNetwork?.takeIf { it in links } ?: links.keys.singleOrNull()
+                preferred?.let { network -> WifiLink.from(network, links.getValue(network)) }
+            }.first()
+        }
+    }
+
+    private fun hotspotInfo(): HotspotInfo {
+        val clients = wifiProperties.value.values.mapNotNull { it.interfaceName }.toSet()
+        return HotspotMonitor.getHotspotInfo(applicationContext, clients)
     }
 
     private fun startGuards(settings: AppSettings) {
         val link = wifiLink
-        if (link != null) {
-            val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onLost(network: Network) {
-                    if (network == link.network && networkCallback === this) {
-                        stopSharingAndSelf("Wi-Fi 已断开或切换，服务已停止")
-                    }
-                }
-
-                override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-                    if (network != link.network || networkCallback !== this) return
-                    val latest = WifiLink.from(network, properties)
-                    if (latest != link) {
-                        AppLogger.info(TAG, "Wi-Fi 接口或地址变化，重新绑定服务")
-                        startSharing()
-                    }
-                }
-            }
-            networkCallback = callback
-            try {
-                getSystemService(ConnectivityManager::class.java)
-                    .registerNetworkCallback(WifiLink.request, callback, android.os.Handler(mainLooper))
-            } catch (e: RuntimeException) {
-                stopSharingAndSelf("无法监听 Wi-Fi 连接变化，服务已停止")
-                return
-            }
-            if (WifiLink.current(applicationContext, link.network) == null) {
-                stopSharingAndSelf("Wi-Fi 已断开或切换，服务已停止")
-                return
-            }
-        } else {
+        if (link == null) {
             hotspotReceiver = HotspotMonitor.registerHotspotReceiver(applicationContext) { enabled ->
                 if (!enabled && hotspotReceiver != null) stopSharingAndSelf("手机热点已关闭，服务自动停止")
             }
@@ -491,7 +528,7 @@ class TransportForegroundService : Service() {
         guardJob = serviceScope.launch {
             while (isActive) {
                 delay(5000L)
-                val info = link?.info ?: HotspotMonitor.getHotspotInfo(applicationContext)
+                val info = link?.info ?: hotspotInfo()
                 if (!info.isEnabled) {
                     stopSharingAndSelf("手机热点已关闭，服务自动停止")
                     break
@@ -722,6 +759,10 @@ class TransportForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        networkCallback?.let { callback ->
+            runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback) }
+        }
+        networkCallback = null
         stopEverythingSynchronously("")
         serviceScope.cancel()
         super.onDestroy()
