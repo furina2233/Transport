@@ -118,7 +118,7 @@ class MdnsRootEngine(
     private val smbPort = if (initialSettings.smbForwardPort445) 445 else 4450
     override val activePort: Int = if (useSmb) smbPort else initialSettings.mdnsPort
     private fun addressFor(host: String) = if (useSmb) {
-        "\\\$host\$shareName"
+        "\\\\$host\\$shareName"
     } else {
         "ftp://$host:${initialSettings.mdnsPort}"
     }
