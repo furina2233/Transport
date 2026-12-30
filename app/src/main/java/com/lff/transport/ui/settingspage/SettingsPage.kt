@@ -329,7 +329,7 @@ fun SettingsPage(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
                     // 运行环境检测项（状态实时随系统设置更新，满足条件时禁用跳转/授权按钮）
-                    PermissionCheckRow(
+                    SettingsActionRow(
                         title = "后台电源策略",
                         subtitle = if (isIgnoringBattery) {
                             "当前状态：无限制（已忽略电池优化）"
@@ -349,7 +349,7 @@ fun SettingsPage(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    PermissionCheckRow(
+                    SettingsActionRow(
                         title = "所有文件访问权限",
                         subtitle = if (hasAllFilesAccess) {
                             "当前状态：已授权（可浏览与共享本机存储目录）"
@@ -369,7 +369,7 @@ fun SettingsPage(
 
                     if (selectedRunMode == RunMode.ROOT) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        PermissionCheckRow(
+                        SettingsActionRow(
                             title = "ROOT 权限",
                             subtitle = if (isRootGranted) {
                                 "当前状态：已获取 ROOT 权限"
@@ -774,10 +774,13 @@ fun SettingsPage(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(
-                        enabled = canEdit && !isRequestingSmbDownload,
-                        onClick = {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                    SettingsActionRow(
+                        title = "下载适合我设备的smbd",
+                        subtitle = if (isRequestingSmbDownload) "正在检查设备架构…" else "根据设备架构匹配版本，通过系统下载器下载。",
+                        buttonText = "下载",
+                        buttonEnabled = canEdit && !isRequestingSmbDownload,
+                        onButtonClick = {
                             scope.launch {
                                 isRequestingSmbDownload = true
                                 try {
@@ -793,9 +796,7 @@ fun SettingsPage(
                                 }
                             }
                         }
-                    ) {
-                        Text(if (isRequestingSmbDownload) "正在检查…" else "下载适合我设备的smbd")
-                    }
+                    )
                 }
             }
 
@@ -1578,7 +1579,7 @@ private fun SwitchRow(
 }
 
 @Composable
-private fun PermissionCheckRow(
+private fun SettingsActionRow(
     title: String,
     subtitle: String,
     buttonText: String,
