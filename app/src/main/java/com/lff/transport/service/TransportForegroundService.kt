@@ -454,31 +454,39 @@ class TransportForegroundService : Service() {
     /**
      * 判断两次设置变更是否需要重启底层映射引擎（排除主题、日志路径、选择器偏好等 UI 配置）
      */
-    private fun needsEngineRestart(old: AppSettings, new: AppSettings): Boolean =
-        (new.usesSmb && (old.useCustomSmb != new.useCustomSmb ||
-            (new.useCustomSmb && old.customSmbHash != new.customSmbHash))) ||
-            old.networkMode != new.networkMode ||
-            old.runMode != new.runMode ||
-            old.rootMappingMode != new.rootMappingMode ||
-            old.ftpPort != new.ftpPort ||
-            old.readOnly != new.readOnly ||
-            old.allowAnonymous != new.allowAnonymous ||
-            old.username != new.username ||
-            old.password != new.password ||
-            old.filenameEncoding != new.filenameEncoding ||
+    private fun needsEngineRestart(old: AppSettings, new: AppSettings): Boolean {
+        if (old.networkMode != new.networkMode || old.runMode != new.runMode ||
+            old.readOnly != new.readOnly || old.allowAnonymous != new.allowAnonymous ||
+            old.username != new.username || old.password != new.password ||
             old.keepAliveOnScreenOff != new.keepAliveOnScreenOff ||
-            old.autoPauseWhenNoHotspotClients != new.autoPauseWhenNoHotspotClients ||
             old.idleTimeoutMinutes != new.idleTimeoutMinutes ||
+            (!new.usesSmb && old.filenameEncoding != new.filenameEncoding)
+        ) return true
+
+        // 预先配置其他模式时，保持当前连接。
+        if (new.runMode == RunMode.NORMAL) return old.ftpPort != new.ftpPort
+        if (old.rootMappingMode != new.rootMappingMode ||
             old.allowAllPartitions != new.allowAllPartitions ||
-            old.smbShareName != new.smbShareName ||
-            old.smbForwardPort445 != new.smbForwardPort445 ||
-            old.mdnsHostName != new.mdnsHostName ||
-            old.mdnsPort != new.mdnsPort ||
-            old.mdnsProtocol != new.mdnsProtocol ||
-            old.activeFixedIpAddress != new.activeFixedIpAddress ||
-            old.fixedIpPort != new.fixedIpPort ||
-            old.fixedIpForwardPort21 != new.fixedIpForwardPort21 ||
-            old.fixedIpProtocol != new.fixedIpProtocol
+            (new.networkMode == NetworkMode.HOTSPOT &&
+                old.autoPauseWhenNoHotspotClients != new.autoPauseWhenNoHotspotClients)
+        ) return true
+
+        if (new.usesSmb && (old.useCustomSmb != new.useCustomSmb ||
+                (new.useCustomSmb && old.customSmbHash != new.customSmbHash) ||
+                old.smbShareName != new.smbShareName ||
+                old.smbForwardPort445 != new.smbForwardPort445)
+        ) return true
+
+        return when (new.rootMappingMode) {
+            RootMappingMode.MDNS -> old.mdnsHostName != new.mdnsHostName ||
+                old.mdnsProtocol != new.mdnsProtocol ||
+                (!new.usesSmb && old.mdnsPort != new.mdnsPort)
+            RootMappingMode.FIXED_IP -> old.activeFixedIpAddress != new.activeFixedIpAddress ||
+                old.fixedIpProtocol != new.fixedIpProtocol ||
+                (!new.usesSmb && (old.fixedIpPort != new.fixedIpPort ||
+                    old.fixedIpForwardPort21 != new.fixedIpForwardPort21))
+        }
+    }
 
     private fun clearNetworkGuards() {
         guardJob?.cancel()

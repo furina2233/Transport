@@ -89,7 +89,7 @@ class SettingsRepository(private val context: Context) {
             logSaveTreeUri = prefs[Keys.LOG_SAVE_TREE_URI] ?: "",
             logSaveDisplayPath = prefs[Keys.LOG_SAVE_DISPLAY_PATH] ?: "",
             useSystemPicker = prefs[Keys.USE_SYSTEM_PICKER] ?: false,
-            allowAllPartitions = if (runMode == RunMode.ROOT) (prefs[Keys.ALLOW_ALL_PARTITIONS] ?: false) else false,
+            allowAllPartitions = prefs[Keys.ALLOW_ALL_PARTITIONS] ?: false,
             smbShareName = prefs[Keys.SMB_SHARE_NAME] ?: "Transport",
             smbForwardPort445 = prefs[Keys.SMB_FORWARD_PORT_445] ?: true,
             useCustomSmb = prefs[Keys.USE_CUSTOM_SMB] ?: false,
@@ -117,10 +117,6 @@ class SettingsRepository(private val context: Context) {
     suspend fun updateRunMode(mode: RunMode) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.RUN_MODE] = mode.name
-            if (mode != RunMode.ROOT) {
-                // 非 ROOT 模式下自动关闭“允许所有分区”
-                prefs[Keys.ALLOW_ALL_PARTITIONS] = false
-            }
         }
     }
 

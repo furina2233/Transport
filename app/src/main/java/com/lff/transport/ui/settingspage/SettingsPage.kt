@@ -39,6 +39,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -53,7 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
@@ -408,295 +409,306 @@ fun SettingsPage(
                 }
             }
 
-            // 2. 映射方式卡片（仅 ROOT 模式显示，支持 mDNS 与固定 IP，SMB 设置项并入两种方式的 SMB 协议中）
-            if (settings.runMode == RunMode.ROOT) {
-                item {
-                    SettingsSection(title = "映射方式") {
-                        val options = listOf(
-                            RootMappingMode.MDNS to "mDNS",
-                            RootMappingMode.FIXED_IP to "固定IP"
-                        )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            options.forEachIndexed { index, (mode, label) ->
-                                SegmentedButton(
-                                    selected = selectedRootMapping == mode,
-                                    onClick = { selectedRootMapping = mode },
-                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size)
-                                ) {
-                                    Text(label)
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-
-                        // 简要说明当前所选映射方式的后台耗电速度与文件传输效率
-                        val mappingSummary = when (selectedRootMapping) {
-                            RootMappingMode.MDNS -> if (mdnsProtocol == RootTransportProtocol.SMB) {
-                                "后台耗电：较高（需长期持有组播锁响应 .local 解析，无线模块唤醒更频繁）；传输效率：极高（SMB 协议支持直接打开与编辑文件）。"
-                            } else {
-                                "后台耗电：较高（需长期持有组播锁响应 .local 解析，无线模块唤醒更频繁）；传输效率：高（FTP 顺序传输稳定流畅）。"
-                            }
-
-                            RootMappingMode.FIXED_IP -> if (fixedIpProtocol == RootTransportProtocol.SMB) {
-                                "后台耗电：较低（固定 IP 仅在启停时配置一次，运行期无额外轮询）；传输效率：极高（SMB 协议支持直接打开与编辑文件）。"
-                            } else {
-                                "后台耗电：极低（固定 IP 仅在启停时配置一次，空载几乎无额外占用）；传输效率：高（FTP 直读通道开销低）。"
-                            }
-                        }
-                        Text(
-                            text = mappingSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val networkMappingHint = when (selectedNetworkMode) {
-                            NetworkMode.HOTSPOT -> when (selectedRootMapping) {
-                                RootMappingMode.MDNS -> "电脑连接手机热点后，可通过 .local 域名访问。"
-                                RootMappingMode.FIXED_IP -> "电脑连接手机热点后，可通过设置的固定 IP 访问。"
-                            }
-                            NetworkMode.WIFI -> when (selectedRootMapping) {
-                                RootMappingMode.MDNS -> "手机和电脑连接同一 Wi‑Fi 后，可通过 .local 域名访问。若域名无法解析，请使用首页显示的 IP 地址。"
-                                RootMappingMode.FIXED_IP -> "请选择与手机当前 Wi‑Fi 地址同网段的空闲 IP，优先使用路由器 DHCP 地址池以外的地址，减少地址冲突。"
-                            }
-                        }
-                        Text(
-                            text = networkMappingHint,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        when (selectedRootMapping) {
-                            RootMappingMode.MDNS -> {
-                                Text(
-                                    text = "传输协议",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    RootTransportProtocol.entries.forEachIndexed { idx, proto ->
-                                        SegmentedButton(
-                                            selected = mdnsProtocol == proto,
-                                            onClick = { mdnsProtocol = proto },
-                                            shape = SegmentedButtonDefaults.itemShape(
-                                                index = idx,
-                                                count = RootTransportProtocol.entries.size
-                                            )
-                                        ) {
-                                            Text(proto.label)
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = mdnsHostName,
-                                    onValueChange = { mdnsHostName = it },
-                                    label = { Text("主机名（将解析为 主机名.local）") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (mdnsProtocol == RootTransportProtocol.SMB) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    OutlinedTextField(
-                                        value = smbShareName,
-                                        onValueChange = { smbShareName = it },
-                                        label = { Text("SMB 共享名称") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    SwitchRow(
-                                        title = "启用 445 端口转发",
-                                        subtitle = "开启后 Windows 资源管理器可直接通过 \\\\主机名.local\\共享名 访问",
-                                        checked = smbForward445,
-                                        onCheckedChange = { smbForward445 = it }
-                                    )
-                                } else {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    OutlinedTextField(
-                                        value = mdnsPortText,
-                                        onValueChange = { mdnsPortText = it.filter(Char::isDigit) },
-                                        label = { Text("服务端口（1024–65535）") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-
-                            RootMappingMode.FIXED_IP -> {
-                                Text(
-                                    text = "传输协议",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    RootTransportProtocol.entries.forEachIndexed { idx, proto ->
-                                        SegmentedButton(
-                                            selected = fixedIpProtocol == proto,
-                                            onClick = { fixedIpProtocol = proto },
-                                            shape = SegmentedButtonDefaults.itemShape(
-                                                index = idx,
-                                                count = RootTransportProtocol.entries.size
-                                            )
-                                        ) {
-                                            Text(proto.label)
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = if (selectedNetworkMode == NetworkMode.WIFI) wifiFixedIpText else fixedIpText,
-                                    onValueChange = {
-                                        if (selectedNetworkMode == NetworkMode.WIFI) wifiFixedIpText = it else fixedIpText = it
-                                    },
-                                    label = { Text(if (selectedNetworkMode == NetworkMode.WIFI) "固定 Wi‑Fi IP 地址" else "固定热点 IP 地址") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (fixedIpProtocol == RootTransportProtocol.SMB) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    OutlinedTextField(
-                                        value = smbShareName,
-                                        onValueChange = { smbShareName = it },
-                                        label = { Text("SMB 共享名称") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    SwitchRow(
-                                        title = "启用 445 端口转发",
-                                        subtitle = "开启后 Windows 资源管理器可直接通过 \\\\固定IP\\共享名 访问",
-                                        checked = smbForward445,
-                                        onCheckedChange = { smbForward445 = it }
-                                    )
-                                } else {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    OutlinedTextField(
-                                        value = fixedIpPortText,
-                                        onValueChange = { fixedIpPortText = it.filter(Char::isDigit) },
-                                        label = { Text("服务端口（1024–65535）") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    SwitchRow(
-                                        title = "转发默认 21 端口",
-                                        subtitle = "开启后可直接输入 ftp://固定IP 访问，无需附加端口号",
-                                        checked = fixedIpForward21,
-                                        onCheckedChange = { fixedIpForward21 = it }
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        val hasRootMappingChanges = selectedRootMapping != settings.rootMappingMode ||
-                            when (selectedRootMapping) {
-                                RootMappingMode.MDNS ->
-                                    mdnsProtocol != settings.mdnsProtocol ||
-                                        mdnsHostName.trim() != settings.mdnsHostName ||
-                                        if (mdnsProtocol == RootTransportProtocol.SMB) {
-                                            smbShareName.trim() != settings.smbShareName ||
-                                                smbForward445 != settings.smbForwardPort445
-                                        } else {
-                                            mdnsPortText.toIntOrNull() != settings.mdnsPort
-                                        }
-
-                                RootMappingMode.FIXED_IP ->
-                                    fixedIpProtocol != settings.fixedIpProtocol ||
-                                        (if (selectedNetworkMode == NetworkMode.WIFI) wifiFixedIpText else fixedIpText).trim() != settings.activeFixedIpAddress ||
-                                        if (fixedIpProtocol == RootTransportProtocol.SMB) {
-                                            smbShareName.trim() != settings.smbShareName ||
-                                                smbForward445 != settings.smbForwardPort445
-                                        } else {
-                                            fixedIpPortText.toIntOrNull() != settings.fixedIpPort ||
-                                                fixedIpForward21 != settings.fixedIpForwardPort21
-                                        }
-                            }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Button(
-                                enabled = hasRootMappingChanges && !isCheckingFixedIp && selectedNetworkMode == settings.networkMode,
-                                onClick = {
-                                    val mPort = mdnsPortText.toIntOrNull()
-                                    val fPort = fixedIpPortText.toIntOrNull()
-                                    val trimmedFixedIp = if (selectedNetworkMode == NetworkMode.WIFI) {
-                                        wifiFixedIpText.trim()
-                                    } else {
-                                        fixedIpText.trim()
-                                    }
-                                    if (selectedRootMapping == RootMappingMode.MDNS && mdnsProtocol == RootTransportProtocol.FTP && (mPort == null || mPort !in 1024..65535)) {
-                                        Toast.makeText(context, "mDNS 端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
-                                        return@Button
-                                    }
-                                    if (selectedRootMapping == RootMappingMode.FIXED_IP) {
-                                        val parts = trimmedFixedIp.split(".")
-                                        if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) {
-                                            Toast.makeText(context, "请输入合法的 IPv4 地址", Toast.LENGTH_SHORT).show()
-                                            return@Button
-                                        }
-                                        if (fixedIpProtocol == RootTransportProtocol.FTP && (fPort == null || fPort !in 1024..65535)) {
-                                            Toast.makeText(context, "服务端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
-                                            return@Button
-                                        }
-                                    }
-
-                                    val commitMappingConfig: () -> Unit = {
-                                        scope.launch {
-                                            settingsRepository.updateRootMappingConfig(
-                                                mode = selectedRootMapping,
-                                                smbShareName = smbShareName.trim(),
-                                                smbForwardPort445 = smbForward445,
-                                                mdnsHostName = mdnsHostName.trim(),
-                                                mdnsPort = mPort ?: settings.mdnsPort,
-                                                mdnsProtocol = mdnsProtocol,
-                                                fixedIpAddress = if (selectedRootMapping == RootMappingMode.FIXED_IP && selectedNetworkMode == NetworkMode.HOTSPOT)
-                                                    trimmedFixedIp else settings.fixedIpAddress,
-                                                wifiFixedIpAddress = if (selectedRootMapping == RootMappingMode.FIXED_IP && selectedNetworkMode == NetworkMode.WIFI)
-                                                    trimmedFixedIp else settings.wifiFixedIpAddress,
-                                                fixedIpPort = fPort ?: settings.fixedIpPort,
-                                                fixedIpForwardPort21 = fixedIpForward21,
-                                                fixedIpProtocol = fixedIpProtocol
-                                            )
-                                            Toast.makeText(context, "映射方式已应用", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-
-                                    if (selectedRootMapping == RootMappingMode.FIXED_IP && selectedNetworkMode == NetworkMode.HOTSPOT) {
-                                        scope.launch {
-                                            isCheckingFixedIp = true
-                                            val inUse = try {
-                                                IpConflictChecker.isIpInUseByOtherDevice(trimmedFixedIp)
-                                            } finally {
-                                                isCheckingFixedIp = false
-                                            }
-                                            if (inUse) {
-                                                conflictFixedIpAddress = trimmedFixedIp
-                                                pendingConflictApplyAction = commitMappingConfig
-                                            } else {
-                                                commitMappingConfig()
-                                            }
-                                        }
-                                    } else {
-                                        commitMappingConfig()
-                                    }
-                                }
+            // 2. 映射方式卡片（ROOT 模式生效，支持 mDNS 与固定 IP）
+            item {
+                SettingsSection(title = "映射方式") {
+                    Text(
+                        text = "此配置仅在 ROOT 模式运行时生效，可在常规模式下提前保存。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val options = listOf(
+                        RootMappingMode.MDNS to "mDNS",
+                        RootMappingMode.FIXED_IP to "固定IP"
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        options.forEachIndexed { index, (mode, label) ->
+                            SegmentedButton(
+                                selected = selectedRootMapping == mode,
+                                onClick = { selectedRootMapping = mode },
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size)
                             ) {
-                                Text(if (isCheckingFixedIp) "检测中..." else "应用")
+                                Text(label)
                             }
                         }
                     }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+                    // 简要说明当前所选映射方式的后台耗电速度与文件传输效率
+                    val mappingSummary = when (selectedRootMapping) {
+                        RootMappingMode.MDNS -> if (mdnsProtocol == RootTransportProtocol.SMB) {
+                            "后台耗电：较高（需长期持有组播锁响应 .local 解析，无线模块唤醒更频繁）；传输效率：极高（SMB 协议支持直接打开与编辑文件）。"
+                        } else {
+                            "后台耗电：较高（需长期持有组播锁响应 .local 解析，无线模块唤醒更频繁）；传输效率：高（FTP 顺序传输稳定流畅）。"
+                        }
+
+                        RootMappingMode.FIXED_IP -> if (fixedIpProtocol == RootTransportProtocol.SMB) {
+                            "后台耗电：较低（固定 IP 仅在启停时配置一次，运行期无额外轮询）；传输效率：极高（SMB 协议支持直接打开与编辑文件）。"
+                        } else {
+                            "后台耗电：极低（固定 IP 仅在启停时配置一次，空载几乎无额外占用）；传输效率：高（FTP 直读通道开销低）。"
+                        }
+                    }
+                    Text(
+                        text = mappingSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val networkMappingHint = when (selectedNetworkMode) {
+                        NetworkMode.HOTSPOT -> when (selectedRootMapping) {
+                            RootMappingMode.MDNS -> "电脑连接手机热点后，可通过 .local 域名访问。"
+                            RootMappingMode.FIXED_IP -> "电脑连接手机热点后，可通过设置的固定 IP 访问。"
+                        }
+                        NetworkMode.WIFI -> when (selectedRootMapping) {
+                            RootMappingMode.MDNS -> "手机和电脑连接同一 Wi‑Fi 后，可通过 .local 域名访问。若域名无法解析，请使用首页显示的 IP 地址。"
+                            RootMappingMode.FIXED_IP -> "请选择与手机当前 Wi‑Fi 地址同网段的空闲 IP，优先使用路由器 DHCP 地址池以外的地址，减少地址冲突。"
+                        }
+                    }
+                    Text(
+                        text = networkMappingHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    when (selectedRootMapping) {
+                        RootMappingMode.MDNS -> {
+                            Text(
+                                text = "传输协议",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                RootTransportProtocol.entries.forEachIndexed { idx, proto ->
+                                    SegmentedButton(
+                                        selected = mdnsProtocol == proto,
+                                        onClick = { mdnsProtocol = proto },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = idx,
+                                            count = RootTransportProtocol.entries.size
+                                        )
+                                    ) {
+                                        Text(proto.label)
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = mdnsHostName,
+                                onValueChange = { mdnsHostName = it },
+                                label = { Text("主机名（将解析为 主机名.local）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (mdnsProtocol == RootTransportProtocol.SMB) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = smbShareName,
+                                    onValueChange = { smbShareName = it },
+                                    label = { Text("SMB 共享名称") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                SwitchRow(
+                                    title = "启用 445 端口转发",
+                                    subtitle = "开启后 Windows 资源管理器可直接通过 \\\\主机名.local\\共享名 访问",
+                                    checked = smbForward445,
+                                    onCheckedChange = { smbForward445 = it }
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = mdnsPortText,
+                                    onValueChange = { mdnsPortText = it.filter(Char::isDigit) },
+                                    label = { Text("服务端口（1024–65535）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        RootMappingMode.FIXED_IP -> {
+                            Text(
+                                text = "传输协议",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                RootTransportProtocol.entries.forEachIndexed { idx, proto ->
+                                    SegmentedButton(
+                                        selected = fixedIpProtocol == proto,
+                                        onClick = { fixedIpProtocol = proto },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = idx,
+                                            count = RootTransportProtocol.entries.size
+                                        )
+                                    ) {
+                                        Text(proto.label)
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = if (selectedNetworkMode == NetworkMode.WIFI) wifiFixedIpText else fixedIpText,
+                                onValueChange = {
+                                    if (selectedNetworkMode == NetworkMode.WIFI) wifiFixedIpText = it else fixedIpText = it
+                                },
+                                label = { Text(if (selectedNetworkMode == NetworkMode.WIFI) "固定 Wi‑Fi IP 地址" else "固定热点 IP 地址") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (fixedIpProtocol == RootTransportProtocol.SMB) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = smbShareName,
+                                    onValueChange = { smbShareName = it },
+                                    label = { Text("SMB 共享名称") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                SwitchRow(
+                                    title = "启用 445 端口转发",
+                                    subtitle = "开启后 Windows 资源管理器可直接通过 \\\\固定IP\\共享名 访问",
+                                    checked = smbForward445,
+                                    onCheckedChange = { smbForward445 = it }
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = fixedIpPortText,
+                                    onValueChange = { fixedIpPortText = it.filter(Char::isDigit) },
+                                    label = { Text("服务端口（1024–65535）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                SwitchRow(
+                                    title = "转发默认 21 端口",
+                                    subtitle = "开启后可直接输入 ftp://固定IP 访问，无需附加端口号",
+                                    checked = fixedIpForward21,
+                                    onCheckedChange = { fixedIpForward21 = it }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    val fixedIpChanged = if (selectedNetworkMode == NetworkMode.WIFI) {
+                        wifiFixedIpText.trim() != settings.wifiFixedIpAddress
+                    } else {
+                        fixedIpText.trim() != settings.fixedIpAddress
+                    }
+                    val hasRootMappingChanges = selectedRootMapping != settings.rootMappingMode ||
+                        when (selectedRootMapping) {
+                            RootMappingMode.MDNS ->
+                                mdnsProtocol != settings.mdnsProtocol ||
+                                    mdnsHostName.trim() != settings.mdnsHostName ||
+                                    if (mdnsProtocol == RootTransportProtocol.SMB) {
+                                        smbShareName.trim() != settings.smbShareName ||
+                                            smbForward445 != settings.smbForwardPort445
+                                    } else {
+                                        mdnsPortText.toIntOrNull() != settings.mdnsPort
+                                    }
+
+                            RootMappingMode.FIXED_IP ->
+                                fixedIpProtocol != settings.fixedIpProtocol ||
+                                    fixedIpChanged ||
+                                    if (fixedIpProtocol == RootTransportProtocol.SMB) {
+                                        smbShareName.trim() != settings.smbShareName ||
+                                            smbForward445 != settings.smbForwardPort445
+                                    } else {
+                                        fixedIpPortText.toIntOrNull() != settings.fixedIpPort ||
+                                            fixedIpForward21 != settings.fixedIpForwardPort21
+                                    }
+                        }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Button(
+                            enabled = hasRootMappingChanges && !isCheckingFixedIp,
+                            onClick = {
+                                val mPort = mdnsPortText.toIntOrNull()
+                                val fPort = fixedIpPortText.toIntOrNull()
+                                val trimmedFixedIp = if (selectedNetworkMode == NetworkMode.WIFI) {
+                                    wifiFixedIpText.trim()
+                                } else {
+                                    fixedIpText.trim()
+                                }
+                                if (selectedRootMapping == RootMappingMode.MDNS && mdnsProtocol == RootTransportProtocol.FTP && (mPort == null || mPort !in 1024..65535)) {
+                                    Toast.makeText(context, "mDNS 端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                if (selectedRootMapping == RootMappingMode.FIXED_IP) {
+                                    val parts = trimmedFixedIp.split(".")
+                                    if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) {
+                                        Toast.makeText(context, "请输入合法的 IPv4 地址", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    if (fixedIpProtocol == RootTransportProtocol.FTP && (fPort == null || fPort !in 1024..65535)) {
+                                        Toast.makeText(context, "服务端口需在 1024–65535 之间", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                }
+
+                                val commitMappingConfig: () -> Unit = {
+                                    scope.launch {
+                                        settingsRepository.updateRootMappingConfig(
+                                            mode = selectedRootMapping,
+                                            smbShareName = smbShareName.trim(),
+                                            smbForwardPort445 = smbForward445,
+                                            mdnsHostName = mdnsHostName.trim(),
+                                            mdnsPort = mPort ?: settings.mdnsPort,
+                                            mdnsProtocol = mdnsProtocol,
+                                            fixedIpAddress = if (selectedRootMapping == RootMappingMode.FIXED_IP && selectedNetworkMode == NetworkMode.HOTSPOT)
+                                                trimmedFixedIp else settings.fixedIpAddress,
+                                            wifiFixedIpAddress = if (selectedRootMapping == RootMappingMode.FIXED_IP && selectedNetworkMode == NetworkMode.WIFI)
+                                                trimmedFixedIp else settings.wifiFixedIpAddress,
+                                            fixedIpPort = fPort ?: settings.fixedIpPort,
+                                            fixedIpForwardPort21 = fixedIpForward21,
+                                            fixedIpProtocol = fixedIpProtocol
+                                        )
+                                        Toast.makeText(context, "映射方式已应用", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+
+                                if (settings.runMode == RunMode.ROOT && settings.networkMode == NetworkMode.HOTSPOT &&
+                                    selectedRootMapping == RootMappingMode.FIXED_IP && selectedNetworkMode == NetworkMode.HOTSPOT
+                                ) {
+                                    scope.launch {
+                                        isCheckingFixedIp = true
+                                        val inUse = try {
+                                            IpConflictChecker.isIpInUseByOtherDevice(trimmedFixedIp)
+                                        } finally {
+                                            isCheckingFixedIp = false
+                                        }
+                                        if (inUse) {
+                                            conflictFixedIpAddress = trimmedFixedIp
+                                            pendingConflictApplyAction = commitMappingConfig
+                                        } else {
+                                            commitMappingConfig()
+                                        }
+                                    }
+                                } else {
+                                    commitMappingConfig()
+                                }
+                            }
+                        ) {
+                            Text(if (isCheckingFixedIp) "检测中..." else "应用")
+                        }
+                    }
                 }
-            }
+                }
 
             item {
                 SettingsSection(
@@ -827,51 +839,55 @@ fun SettingsPage(
                 }
             }
 
-            // 4. 自定义端口卡片（仅常规模式）
-            if (settings.runMode == RunMode.NORMAL) {
-                item {
-                    SettingsSection(title = "自定义端口") {
-                        OutlinedTextField(
-                            value = ftpPortText,
-                            onValueChange = { ftpPortText = it.filter(Char::isDigit) },
-                            label = { Text("FTP 监听端口（1024–65535）") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Button(
-                                enabled = ftpPortText.isNotBlank() && ftpPortText.toIntOrNull() != settings.ftpPort,
-                                onClick = {
-                                    val port = ftpPortText.toIntOrNull()
-                                    if (port == null) {
-                                        Toast.makeText(context, "请输入有效的端口号", Toast.LENGTH_SHORT).show()
-                                        return@Button
-                                    }
-                                    scope.launch {
-                                        val activeSelfPort = if (runtimeState.isRunning) runtimeState.activePort else -1
-                                        PortChecker.checkPortAvailable(port, activeSelfPort)
-                                            .onSuccess {
-                                                settingsRepository.updateFtpPort(port)
-                                                Toast.makeText(context, "端口 $port 可用并已应用", Toast.LENGTH_SHORT).show()
-                                            }
-                                            .onFailure { err ->
-                                                alertTitle = "端口不可用"
-                                                alertMessage = err.message ?: "端口 $port 无法使用，请更换其他端口。"
-                                            }
-                                    }
+            // 4. 自定义端口卡片（常规模式生效）
+            item {
+                SettingsSection(title = "自定义端口") {
+                    Text(
+                        text = "此端口用于常规模式的 FTP 服务，ROOT 模式端口在映射方式中设置。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = ftpPortText,
+                        onValueChange = { ftpPortText = it.filter(Char::isDigit) },
+                        label = { Text("FTP 监听端口（1024–65535）") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Button(
+                            enabled = ftpPortText.isNotBlank() && ftpPortText.toIntOrNull() != settings.ftpPort,
+                            onClick = {
+                                val port = ftpPortText.toIntOrNull()
+                                if (port == null) {
+                                    Toast.makeText(context, "请输入有效的端口号", Toast.LENGTH_SHORT).show()
+                                    return@Button
                                 }
-                            ) {
-                                Text("应用")
+                                scope.launch {
+                                    val activeSelfPort = if (runtimeState.isRunning) runtimeState.activePort else -1
+                                    PortChecker.checkPortAvailable(port, activeSelfPort)
+                                        .onSuccess {
+                                            settingsRepository.updateFtpPort(port)
+                                            Toast.makeText(context, "端口 $port 可用并已应用", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { err ->
+                                            alertTitle = "端口不可用"
+                                            alertMessage = err.message ?: "端口 $port 无法使用，请更换其他端口。"
+                                        }
+                                }
                             }
+                        ) {
+                            Text("应用")
                         }
                     }
                 }
-            }
+                }
 
             // 4. 传输与安全卡片
             item {
@@ -982,15 +998,15 @@ fun SettingsPage(
 
                     SwitchRow(
                         title = "无设备连接热点时自动暂停",
-                        subtitle = if (settings.networkMode == NetworkMode.WIFI) {
-                            "此设置仅适用于热点模式，Wi‑Fi 模式不会按热点连接设备数自动暂停"
-                        } else if (settings.runMode == RunMode.ROOT) {
-                            "检测到热点连接设备数为 0 时自动暂停映射服务，有电脑连接热点时自动恢复"
-                        } else {
-                            "检测到热点连接设备数为 0 时自动暂停映射服务，有电脑连接热点时自动恢复（常规模式无效）"
+                        subtitle = when {
+                            settings.networkMode == NetworkMode.WIFI ->
+                                "仅 ROOT 热点模式生效。Wi‑Fi 模式不会按热点连接设备数自动暂停服务。"
+                            settings.runMode == RunMode.ROOT ->
+                                "仅 ROOT 热点模式生效。无设备连接热点时自动暂停，有电脑连接时自动恢复。"
+                            else ->
+                                "仅 ROOT 热点模式生效，可提前开启。无设备连接热点时自动暂停，有电脑连接时自动恢复。"
                         },
                         checked = settings.autoPauseWhenNoHotspotClients,
-                        enabled = settings.networkMode == NetworkMode.HOTSPOT,
                         onCheckedChange = { enabled ->
                             scope.launch { settingsRepository.updateAutoPauseWhenNoHotspotClients(enabled) }
                         }
@@ -1161,22 +1177,13 @@ fun SettingsPage(
                 }
             }
 
-            // 9. 允许所有分区卡片（位于关于卡片之前，常规模式禁用）
+            // 9. 允许所有分区卡片（仅 ROOT 模式生效）
             item {
-                val enabled = settings.runMode == RunMode.ROOT
-                SettingsSection(
-                    title = "允许所有分区",
-                    modifier = Modifier.alpha(if (enabled) 1f else 0.5f)
-                ) {
+                SettingsSection(title = "允许所有分区") {
                     SwitchRow(
                         title = "允许映射手机中的所有分区",
-                        subtitle = if (enabled) {
-                            "开启后可在配置页浏览并映射 /、/system、/data 等全部分区"
-                        } else {
-                            "该功能需要 ROOT 权限，当前常规模式下已禁用"
-                        },
-                        checked = enabled && settings.allowAllPartitions,
-                        enabled = enabled,
+                        subtitle = "开启后，在 ROOT 模式和具备相应权限时可浏览并映射 /、/system、/data 等分区",
+                        checked = settings.allowAllPartitions,
                         onCheckedChange = { checked ->
                             scope.launch { settingsRepository.updateAllowAllPartitions(checked) }
                         }
@@ -1452,7 +1459,13 @@ private fun SwitchRow(
         Switch(
             checked = checked,
             enabled = enabled,
-            onCheckedChange = onCheckedChange
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                disabledUncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = Color.White,
+                disabledUncheckedTrackColor = Color.White
+            )
         )
     }
 }
