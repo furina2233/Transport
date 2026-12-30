@@ -106,6 +106,9 @@ data class AppSettings(
     // ROOT - SMB 设置
     val smbShareName: String = "Transport",
     val smbForwardPort445: Boolean = true,
+    // 自定义 SMB 可执行文件
+    val useCustomSmb: Boolean = false,
+    val customSmbHash: String = "",
     // ROOT - mDNS 设置
     val mdnsHostName: String = "transport",
     val mdnsPort: Int = 2121,
@@ -121,6 +124,12 @@ data class AppSettings(
 ) {
     val activeFixedIpAddress: String
         get() = if (networkMode == NetworkMode.WIFI) wifiFixedIpAddress else fixedIpAddress
+
+    val usesSmb: Boolean
+        get() = runMode == RunMode.ROOT && when (rootMappingMode) {
+            RootMappingMode.MDNS -> mdnsProtocol == RootTransportProtocol.SMB
+            RootMappingMode.FIXED_IP -> fixedIpProtocol == RootTransportProtocol.SMB
+        }
 }
 
 /**

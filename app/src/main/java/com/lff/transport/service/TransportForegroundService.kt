@@ -32,6 +32,7 @@ import com.lff.transport.core.server.FixedIpRootEngine
 import com.lff.transport.core.server.MdnsRootEngine
 import com.lff.transport.core.server.NormalFtpEngine
 import com.lff.transport.core.server.ShareEngine
+import com.lff.transport.core.server.SmbBinary
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.RootMappingMode
 import com.lff.transport.data.model.RunMode
@@ -68,6 +69,13 @@ object TransportServiceController {
         val unknown: Boolean
     )
 
+    private val binaryIssue = MutableStateFlow<String?>(null)
+    val smbIssue = binaryIssue.asStateFlow()
+
+    internal fun showSmbIssue(message: String?) {
+        binaryIssue.value = message
+    }
+
     private val pending = MutableStateFlow<Conflict?>(null)
     val conflict = pending.asStateFlow()
 
@@ -95,6 +103,7 @@ object TransportServiceController {
     fun startService(context: Context, approval: Conflict? = null) {
         if (_state.value.isTransitioning || _state.value.isRunning) return
         pending.value = null
+        binaryIssue.value = null
         _state.value = _state.value.copy(isTransitioning = true, statusMessage = "")
         TransportTileService.requestTileSync(context)
         val intent = Intent(context, TransportForegroundService::class.java).apply {
@@ -258,6 +267,14 @@ class TransportForegroundService : Service() {
                 runCatching { currentEngine?.stop() }
                 currentEngine = null
                 releaseLocks()
+                if (settings.usesSmb) {
+                    val issue = SmbBinary.startupIssue(applicationContext, settings)
+                    if (issue != null) {
+                        TransportServiceController.showSmbIssue(issue)
+                        stopEngineAndSelfLocked(issue, showToast = false)
+                        return@withLock
+                    }
+                }
                 val wifi = settings.networkMode == NetworkMode.WIFI
                 val link = when {
                     !wifi -> null
@@ -438,7 +455,9 @@ class TransportForegroundService : Service() {
      * 判断两次设置变更是否需要重启底层映射引擎（排除主题、日志路径、选择器偏好等 UI 配置）
      */
     private fun needsEngineRestart(old: AppSettings, new: AppSettings): Boolean =
-        old.networkMode != new.networkMode ||
+        (new.usesSmb && (old.useCustomSmb != new.useCustomSmb ||
+            (new.useCustomSmb && old.customSmbHash != new.customSmbHash))) ||
+            old.networkMode != new.networkMode ||
             old.runMode != new.runMode ||
             old.rootMappingMode != new.rootMappingMode ||
             old.ftpPort != new.ftpPort ||
@@ -597,7 +616,7 @@ class TransportForegroundService : Service() {
         }
     }
 
-    private suspend fun stopEngineAndSelfLocked(reason: String) {
+    private suspend fun stopEngineAndSelfLocked(reason: String, showToast: Boolean = true) {
         stopping = true
         clearNetworkGuards()
         treeSyncJob?.cancel()
@@ -624,7 +643,7 @@ class TransportForegroundService : Service() {
             applicationContext
         )
         AppLogger.info(TAG, reason)
-        if (reason != "用户手动停止服务") Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
+        if (showToast && reason != "用户手动停止服务") Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

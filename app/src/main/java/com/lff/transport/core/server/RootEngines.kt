@@ -436,7 +436,7 @@ class FixedIpRootEngine(
 }
 
 /**
- * ROOT 模式：SMB2/3 映射引擎（通过符号链接还原虚拟目录树，结合内嵌静态 smbd 提供服务并支持热重载）
+ * ROOT 模式：SMB2/3 映射引擎（通过符号链接还原虚拟目录树，结合所选 smbd 提供服务并支持热重载）
  */
 class SmbRootEngine(
     private val context: Context,
@@ -459,7 +459,7 @@ class SmbRootEngine(
         private const val INTERNAL_SMB_PORT = 4450
 
         /**
-         * 生成精准终止所有内嵌 smbd（含已建立连接派生的子工作进程）的高效脚本，仅匹配 libtransport_smb.so
+         * 通过运行目录中的 PID 文件停止本应用的 smbd 进程
          */
         private fun buildStopAllSmbdScript(): String = """
             FOUND=0
@@ -473,17 +473,8 @@ class SmbRootEngine(
               fi
               rm -f "${'$'}pf"
             done
-            for PID in ${'$'}(ps -A -o PID,ARGS 2>/dev/null | awk '/libtransport_smb\.so/ && !/awk/ {print ${'$'}1}'); do
-              if [ "${'$'}PID" -gt 1 ] 2>/dev/null; then
-                kill -TERM "${'$'}PID" 2>/dev/null || true
-                FOUND=1
-              fi
-            done
             if [ "${'$'}FOUND" = "1" ]; then
               sleep 0.2 2>/dev/null || sleep 1
-              for PID in ${'$'}(ps -A -o PID,ARGS 2>/dev/null | awk '/libtransport_smb\.so/ && !/awk/ {print ${'$'}1}'); do
-                [ "${'$'}PID" -gt 1 ] 2>/dev/null && kill -KILL "${'$'}PID" 2>/dev/null || true
-              done
             fi
         """.trimIndent()
 
@@ -494,8 +485,6 @@ class SmbRootEngine(
             val check = RootShellHelper.exec(
                 """
                 if [ -f '$CLEANUP_SCRIPT_PATH' ] || ls '$RUNTIME_DIR'/*.pid >/dev/null 2>&1; then
-                  echo "found"
-                elif ps -A -o ARGS 2>/dev/null | grep -q 'libtransport_smb\.so'; then
                   echo "found"
                 fi
                 """.trimIndent()
@@ -551,8 +540,9 @@ class SmbRootEngine(
 
                 val settings = settingsProvider()
                 val nodes = nodesProvider()
+                val smbdBin = SmbBinary.resolve(context, settings)
 
-                // 1. 清理残留进程并准备隔离运行目录与持久化共享根（不删除已有存储文件与空文件夹）
+                // 清理残留进程并准备隔离运行目录与持久化共享根（不删除已有存储文件与空文件夹）
                 stopAppExitWatchdog()
                 stopExistingSmbd()
                 val escShareRoot = RootShellHelper.escapeSingleQuotes(persistentShareRoot)
@@ -563,15 +553,12 @@ class SmbRootEngine(
                 clearMappingSymlinks()
                 buildSymlinkTree(nodes)
 
-                // 2. 定位内嵌静态 smbd 二进制
-                val smbdBin = findSmbdBinary()
-                    ?: error("未找到内嵌 SMB2/3 服务端二进制（libtransport_smb.so）")
-
                 val listenPort = writeSmbConfig(settings)
                 activeListenPort = listenPort
 
                 // 必须使用标准 -D 守护进程模式让 smbd 独立 setsid() 建新进程组，禁止传 --no-process-group
-                val startRes = RootShellHelper.exec("'$smbdBin' -s '$SMB_CONF_PATH' -D")
+                val escapedBin = RootShellHelper.escapeSingleQuotes(smbdBin)
+                val startRes = RootShellHelper.exec("'$escapedBin' -s '$SMB_CONF_PATH' -D")
                 var alive = false
                 for (attempt in 0 until 6) {
                     delay(80L)
@@ -888,16 +875,6 @@ class SmbRootEngine(
         path == "/sdcard" -> "/data/media/0"
         path.startsWith("/sdcard/") -> "/data/media/0/" + path.removePrefix("/sdcard/")
         else -> path
-    }
-
-    private fun findSmbdBinary(): String? {
-        val candidates = listOf(
-            "${context.applicationInfo.nativeLibraryDir}/libtransport_smb.so",
-            "/data/local/tmp/smbd",
-            "/data/data/com.termux/files/usr/bin/smbd",
-            "/system/bin/smbd"
-        )
-        return candidates.firstOrNull { File(it).exists() }
     }
 
     /**

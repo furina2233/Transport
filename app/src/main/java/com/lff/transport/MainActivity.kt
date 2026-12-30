@@ -332,6 +332,23 @@ private fun TransportAppRoot(
             }
         }
 
+        val smbIssue by TransportServiceController.smbIssue.collectAsStateWithLifecycle()
+        smbIssue?.let { message ->
+            val dismiss = { TransportServiceController.showSmbIssue(null) }
+            AlertDialog(
+                onDismissRequest = dismiss,
+                title = { Text("无法启动 SMB 服务") },
+                text = { Text(message) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        dismiss()
+                        navController.navigate(MainTab.SETTINGS.route) { launchSingleTop = true }
+                    }) { Text("前往设置") }
+                },
+                dismissButton = { TextButton(onClick = dismiss) { Text("关闭") } }
+            )
+        }
+
         val conflict by TransportServiceController.conflict.collectAsStateWithLifecycle()
         conflict?.let { prompt ->
             val cancel = { TransportServiceController.respond(context, prompt, false) }

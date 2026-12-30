@@ -102,7 +102,8 @@ class TransportTileService : TileService() {
             TransportServiceController.startService(applicationContext)
             tileScope.launch {
                 TransportServiceController.state.first { !it.isTransitioning }
-                if (TransportServiceController.conflict.value != null) openConfirmation()
+                if (TransportServiceController.conflict.value != null ||
+                    TransportServiceController.smbIssue.value != null) openConfirmation()
             }
         }
     }

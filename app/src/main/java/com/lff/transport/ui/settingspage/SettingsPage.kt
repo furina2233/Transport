@@ -1,6 +1,7 @@
 package com.lff.transport.ui.settingspage
 
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -67,6 +68,7 @@ import com.lff.transport.core.hotspot.IpConflictChecker
 import com.lff.transport.core.log.PortChecker
 import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.root.RootShellHelper
+import com.lff.transport.core.server.SmbBinary
 import com.lff.transport.core.vfs.PathResolver
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
@@ -84,7 +86,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 设置页：包含运行模式、映射方式、自定义端口、传输与安全、连接与保活、外观与通知、运行日志、允许所有分区与关于卡片
+ * 设置页：包含运行模式、映射方式、自定义 SMB、自定义端口、传输与安全、连接与保活、外观与通知、运行日志、允许所有分区与关于卡片
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -179,6 +181,8 @@ fun SettingsPage(
     var isCheckingFixedIp by remember { mutableStateOf(false) }
     var pendingConflictApplyAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var conflictFixedIpAddress by remember { mutableStateOf<String?>(null) }
+    var pendingCustomSmbUri by remember { mutableStateOf<Uri?>(null) }
+    var isImportingCustomSmb by remember { mutableStateOf(false) }
 
     // 日志保存目录选择器
     val logDirPicker = rememberLauncherForActivityResult(
@@ -192,6 +196,15 @@ fun SettingsPage(
                 settingsRepository.updateLogSaveLocation(uri.toString(), fullPath)
                 Toast.makeText(context, "日志保存位置已更新", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    // 使用系统文档选择器导入自定义 SMB 程序
+    val customSmbPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingCustomSmbUri = uri
         }
     }
 
@@ -669,6 +682,69 @@ fun SettingsPage(
                             ) {
                                 Text(if (isCheckingFixedIp) "检测中..." else "应用")
                             }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsSection(
+                    title = "自定义 libtransport_smb.so",
+                    modifier = Modifier.clickable(enabled = !isImportingCustomSmb) {
+                        customSmbPicker.launch(arrayOf("*/*"))
+                    }
+                ) {
+                    Text(
+                        text = if (settings.customSmbHash.isBlank()) {
+                            "尚未导入自定义文件。"
+                        } else {
+                            "已导入自定义文件（SHA-256 ${settings.customSmbHash}）"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (settings.usesSmb && settings.useCustomSmb) {
+                            "SMB 服务将使用自定义文件，启动失败时不会回退到内嵌版本。"
+                        } else if (settings.usesSmb) {
+                            "启用后，ROOT 模式下的 SMB 服务将使用自定义文件。"
+                        } else {
+                            "仅在 ROOT 模式且映射协议为 SMB 时使用此文件。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SwitchRow(
+                        title = "使用自定义文件",
+                        subtitle = if (settings.customSmbHash.isBlank()) {
+                            "首次开启时选择文件。"
+                        } else {
+                            "关闭后保留已导入文件，可随时重新启用。"
+                        },
+                        checked = settings.useCustomSmb,
+                        enabled = !isImportingCustomSmb,
+                        onCheckedChange = { enabled ->
+                            if (enabled && settings.customSmbHash.isBlank()) {
+                                customSmbPicker.launch(arrayOf("*/*"))
+                            } else {
+                                scope.launch {
+                                    settingsRepository.updateCustomSmb(enabled, settings.customSmbHash)
+                                }
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        FilledTonalButton(
+                            enabled = !isImportingCustomSmb,
+                            onClick = { customSmbPicker.launch(arrayOf("*/*")) }
+                        ) {
+                            Text(if (settings.customSmbHash.isBlank()) "选择文件" else "更换文件")
                         }
                     }
                 }
@@ -1233,6 +1309,56 @@ fun SettingsPage(
                         conflictFixedIpAddress = null
                         pendingConflictApplyAction = null
                     }
+                ) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    pendingCustomSmbUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!isImportingCustomSmb) pendingCustomSmbUri = null
+            },
+            title = { Text("确认导入自定义 SMB 程序") },
+            text = {
+                Text("所选文件将在 ROOT 权限下运行。请仅选择来自可信来源的 libtransport_smb.so 文件。")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isImportingCustomSmb,
+                    onClick = {
+                        scope.launch {
+                            isImportingCustomSmb = true
+                            try {
+                                val newHash = SmbBinary.importFile(context, uri)
+                                settingsRepository.updateCustomSmb(enabled = true, hash = newHash)
+                                runCatching {
+                                    SmbBinary.removePrevious(context, settings.customSmbHash, newHash)
+                                }
+                                pendingCustomSmbUri = null
+                                Toast.makeText(context, "自定义 SMB 文件已导入并启用", Toast.LENGTH_SHORT).show()
+                            } catch (exception: kotlinx.coroutines.CancellationException) {
+                                throw exception
+                            } catch (exception: Exception) {
+                                pendingCustomSmbUri = null
+                                alertTitle = "导入失败"
+                                alertMessage = exception.message?.takeIf { it.isNotBlank() }
+                                    ?: "无法导入所选文件，请检查文件后重试。"
+                            } finally {
+                                isImportingCustomSmb = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isImportingCustomSmb) "正在导入…" else "导入并启用")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isImportingCustomSmb,
+                    onClick = { pendingCustomSmbUri = null }
                 ) {
                     Text("取消")
                 }

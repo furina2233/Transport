@@ -31,16 +31,11 @@ android {
         applicationId = "com.lff.transport"
         minSdk = 30
         targetSdk = 36
-        versionCode = 42
-        versionName = "1.2.7"
+        versionCode = 43
+        versionName = "1.2.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BUILD_TIME_CST", "\"$buildTimeCst\"")
-
-        // 仅保留 arm64-v8a，匹配内嵌静态 smbd 并裁掉无关架构动态库
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
     }
 
     androidResources {

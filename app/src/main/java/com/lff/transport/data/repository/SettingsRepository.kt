@@ -48,6 +48,8 @@ class SettingsRepository(private val context: Context) {
         val ALLOW_ALL_PARTITIONS = booleanPreferencesKey("allow_all_partitions")
         val SMB_SHARE_NAME = stringPreferencesKey("smb_share_name")
         val SMB_FORWARD_PORT_445 = booleanPreferencesKey("smb_forward_port_445")
+        val USE_CUSTOM_SMB = booleanPreferencesKey("use_custom_smb")
+        val CUSTOM_SMB_HASH = stringPreferencesKey("custom_smb_hash")
         val MDNS_HOST_NAME = stringPreferencesKey("mdns_host_name")
         val MDNS_PORT = intPreferencesKey("mdns_port")
         val MDNS_PROTOCOL = stringPreferencesKey("mdns_protocol")
@@ -90,6 +92,8 @@ class SettingsRepository(private val context: Context) {
             allowAllPartitions = if (runMode == RunMode.ROOT) (prefs[Keys.ALLOW_ALL_PARTITIONS] ?: false) else false,
             smbShareName = prefs[Keys.SMB_SHARE_NAME] ?: "Transport",
             smbForwardPort445 = prefs[Keys.SMB_FORWARD_PORT_445] ?: true,
+            useCustomSmb = prefs[Keys.USE_CUSTOM_SMB] ?: false,
+            customSmbHash = prefs[Keys.CUSTOM_SMB_HASH] ?: "",
             mdnsHostName = prefs[Keys.MDNS_HOST_NAME] ?: "transport",
             mdnsPort = prefs[Keys.MDNS_PORT] ?: 2121,
             mdnsProtocol = prefs[Keys.MDNS_PROTOCOL]?.let {
@@ -207,6 +211,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateAllowAllPartitions(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.ALLOW_ALL_PARTITIONS] = enabled }
+    }
+
+    suspend fun updateCustomSmb(enabled: Boolean, hash: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.USE_CUSTOM_SMB] = enabled
+            prefs[Keys.CUSTOM_SMB_HASH] = hash
+        }
     }
 
     suspend fun updateRemoteMountMode(mode: RemoteMountMode) {
