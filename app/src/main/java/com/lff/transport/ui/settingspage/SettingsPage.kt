@@ -1,6 +1,8 @@
 package com.lff.transport.ui.settingspage
 
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
 import android.widget.Toast
 import androidx.core.net.toUri
@@ -70,6 +72,7 @@ import com.lff.transport.core.log.PortChecker
 import com.lff.transport.core.power.BatteryOptimizationHelper
 import com.lff.transport.core.root.RootShellHelper
 import com.lff.transport.core.server.SmbBinary
+import com.lff.transport.core.server.SmbDownloadManager
 import com.lff.transport.core.vfs.PathResolver
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.FilenameEncoding
@@ -191,6 +194,8 @@ fun SettingsPage(
     var showClearSmbDialog by remember { mutableStateOf(false) }
     var isCleaningSmb by remember { mutableStateOf(false) }
     var isImportingCustomSmb by remember { mutableStateOf(false) }
+    var isRequestingSmbDownload by remember { mutableStateOf(false) }
+    var downloadFailure by remember { mutableStateOf<SmbDownloadManager.Outcome?>(null) }
 
     // 日志保存目录选择器
     val logDirPicker = rememberLauncherForActivityResult(
@@ -769,6 +774,28 @@ fun SettingsPage(
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(
+                        enabled = canEdit && !isRequestingSmbDownload,
+                        onClick = {
+                            scope.launch {
+                                isRequestingSmbDownload = true
+                                try {
+                                    val outcome = SmbDownloadManager.downloadForDevice(context)
+                                    if (outcome.manualUrl != null) {
+                                        downloadFailure = outcome
+                                    } else {
+                                        alertTitle = outcome.title
+                                        alertMessage = outcome.message
+                                    }
+                                } finally {
+                                    isRequestingSmbDownload = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (isRequestingSmbDownload) "正在检查…" else "下载适合我设备的smbd")
+                    }
                 }
             }
 
@@ -1294,6 +1321,39 @@ fun SettingsPage(
                 TextButton(onClick = { alertTitle = null }) {
                     Text("确定")
                 }
+            }
+        )
+    }
+
+    downloadFailure?.let { failure ->
+        val url = requireNotNull(failure.manualUrl)
+        AlertDialog(
+            onDismissRequest = { downloadFailure = null },
+            title = { Text(failure.title) },
+            text = {
+                Column {
+                    Text(failure.message)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = false,
+                        minLines = 2,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText("smbd 下载链接", url))
+                    Toast.makeText(context, "下载链接已复制", Toast.LENGTH_SHORT).show()
+                }) { Text("复制链接") }
+            },
+            dismissButton = {
+                TextButton(onClick = { downloadFailure = null }) { Text("取消") }
             }
         )
     }
