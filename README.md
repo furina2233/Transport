@@ -50,8 +50,9 @@ smbd 将以 ROOT 权限运行，请确认文件来源可信。自备程序需支
 
 ## 特别感谢
 
-Gemini 4 Neon
-
+- Gemini
+- GPT
+- YAWAsau: https://github.com/YAWAsau/Android-for-arm64_elf
 ## 许可证
 
 本应用采用GPL-3.0-only许可证，应用引用的其他依赖保留各自的许可证。[本应用许可证](LICENSE)
