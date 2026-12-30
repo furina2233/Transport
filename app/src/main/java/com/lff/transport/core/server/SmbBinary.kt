@@ -17,6 +17,7 @@ import java.security.MessageDigest
 /** 内嵌程序由系统安装，自定义程序只使用用户确认后导入的私有副本。 */
 object SmbBinary {
     private const val NAME = "smbd"
+    private const val LEGACY_NAME = "libtransport_smb.so"
     private val hashPattern = Regex("[a-f0-9]{64}")
     private val deviceAbi get() = Build.SUPPORTED_ABIS.firstOrNull() ?: "未知架构"
 
@@ -26,7 +27,7 @@ object SmbBinary {
         val file = File(directory, NAME)
         // 兼容已导入的私有副本，重命名失败时仍可读取原文件。
         if (!file.exists()) {
-            val legacy = File(directory, "libtransport_smb.so")
+            val legacy = File(directory, LEGACY_NAME)
             if (legacy.isFile && !legacy.renameTo(file) && !file.exists()) return legacy
         }
         return file
@@ -65,12 +66,16 @@ object SmbBinary {
         }
     }
 
-    suspend fun removePrevious(context: Context, old: String, current: String) = withContext(Dispatchers.IO) {
-        if (old != current && hashPattern.matches(old)) {
-            val previous = customFile(context, old)
-            previous.delete()
-            previous.parentFile?.delete()
+    /** 仅清理指定指纹下的应用私有副本，不访问导入来源。 */
+    suspend fun removeFile(context: Context, hash: String) = withContext(Dispatchers.IO) {
+        require(hashPattern.matches(hash)) { "自定义 smbd 文件指纹无效" }
+        val directory = File(context.noBackupFilesDir, "smb/$hash")
+        for (name in listOf(NAME, LEGACY_NAME)) {
+            val file = File(directory, name)
+            check(!file.exists() || file.delete()) { "无法删除自定义 smbd 文件，请重试。" }
         }
+        directory.delete()
+        Unit
     }
 
     /** SMB 通过独立进程运行，普通无入口的共享库不能作为服务端程序。 */

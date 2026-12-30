@@ -85,6 +85,8 @@ import com.lff.transport.data.repository.SettingsRepository
 import com.lff.transport.service.TransportTileService
 import com.lff.transport.ui.configpage.BuiltInDirectoryPickerDialog
 import com.lff.transport.ui.configpage.DirectoryPickerMode
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -186,6 +188,8 @@ fun SettingsPage(
     var pendingConflictApplyAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var conflictFixedIpAddress by remember { mutableStateOf<String?>(null) }
     var pendingCustomSmbUri by remember { mutableStateOf<Uri?>(null) }
+    var showClearSmbDialog by remember { mutableStateOf(false) }
+    var isCleaningSmb by remember { mutableStateOf(false) }
     var isImportingCustomSmb by remember { mutableStateOf(false) }
 
     // 日志保存目录选择器
@@ -711,14 +715,11 @@ fun SettingsPage(
                 }
 
             item {
-                SettingsSection(
-                    title = "自定义 smbd",
-                    modifier = Modifier.clickable(enabled = !isImportingCustomSmb) {
-                        selectCustomSmb()
-                    }
-                ) {
+                SettingsSection(title = "自定义 smbd") {
+                    val hasFile = settings.customSmbHash.isNotBlank()
+                    val canEdit = !isImportingCustomSmb && !isCleaningSmb
                     Text(
-                        text = if (settings.customSmbHash.isBlank()) {
+                        text = if (!hasFile) {
                             "尚未导入自定义文件。"
                         } else {
                             "已导入自定义文件（SHA-256 ${settings.customSmbHash}）"
@@ -741,33 +742,31 @@ fun SettingsPage(
                     Spacer(modifier = Modifier.height(8.dp))
                     SwitchRow(
                         title = "使用自定义文件",
-                        subtitle = if (settings.customSmbHash.isBlank()) {
-                            "首次开启时选择文件。"
+                        subtitle = if (!hasFile) {
+                            "请先添加 smbd 文件，导入后会自动启用。"
                         } else {
                             "关闭后保留已导入文件，可随时重新启用。"
                         },
                         checked = settings.useCustomSmb,
-                        enabled = !isImportingCustomSmb,
+                        enabled = hasFile && canEdit,
                         onCheckedChange = { enabled ->
-                            if (enabled && settings.customSmbHash.isBlank()) {
-                                selectCustomSmb()
-                            } else {
-                                scope.launch {
-                                    settingsRepository.updateCustomSmb(enabled, settings.customSmbHash)
-                                }
+                            scope.launch {
+                                settingsRepository.updateCustomSmb(enabled, settings.customSmbHash)
                             }
                         }
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
                     ) {
-                        FilledTonalButton(
-                            enabled = !isImportingCustomSmb,
-                            onClick = { selectCustomSmb() }
-                        ) {
-                            Text(if (settings.customSmbHash.isBlank()) "选择文件" else "更换文件")
+                        FilledTonalButton(enabled = canEdit, onClick = { selectCustomSmb() }) {
+                            Text(if (hasFile) "更换文件" else "添加文件")
+                        }
+                        if (hasFile) {
+                            FilledTonalButton(enabled = canEdit, onClick = { showClearSmbDialog = true }) {
+                                Text("清理文件", color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
@@ -1334,6 +1333,53 @@ fun SettingsPage(
         )
     }
 
+    if (showClearSmbDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isCleaningSmb) showClearSmbDialog = false },
+            title = { Text("清理自定义 smbd 文件？") },
+            text = {
+                val running = settings.useCustomSmb && settings.usesSmb && runtimeState.isRunning
+                Text(
+                    "将删除应用内的 smbd 副本并关闭自定义文件开关。原始文件会保留。" +
+                        if (running) "当前 SMB 连接将断开，服务会尝试使用内嵌版本重启。内嵌版本仅支持 arm64-v8a。" else ""
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isCleaningSmb,
+                    onClick = {
+                        isCleaningSmb = true
+                        scope.launch {
+                            try {
+                                // 确认后即使离开设置页，也要完成文件和偏好清理。
+                                withContext(NonCancellable) {
+                                    SmbBinary.removeFile(context, settings.customSmbHash)
+                                    settingsRepository.updateCustomSmb(enabled = false, hash = "")
+                                }
+                                Toast.makeText(context, "已清理自定义 smbd 文件", Toast.LENGTH_SHORT).show()
+                            } catch (exception: kotlinx.coroutines.CancellationException) {
+                                throw exception
+                            } catch (exception: Exception) {
+                                alertTitle = "清理失败"
+                                alertMessage = exception.message ?: "请重试。"
+                            } finally {
+                                showClearSmbDialog = false
+                                isCleaningSmb = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isCleaningSmb) "正在清理…" else "确认清理", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isCleaningSmb, onClick = { showClearSmbDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
     if (showSmbFilePicker) {
         BuiltInDirectoryPickerDialog(
             mode = DirectoryPickerMode.SMB_FILE,
@@ -1364,8 +1410,9 @@ fun SettingsPage(
                             try {
                                 val newHash = SmbBinary.importFile(context, uri)
                                 settingsRepository.updateCustomSmb(enabled = true, hash = newHash)
-                                runCatching {
-                                    SmbBinary.removePrevious(context, settings.customSmbHash, newHash)
+                                val oldHash = settings.customSmbHash
+                                if (oldHash.isNotBlank() && oldHash != newHash) {
+                                    runCatching { SmbBinary.removeFile(context, oldHash) }
                                 }
                                 pendingCustomSmbUri = null
                                 Toast.makeText(context, "自定义 smbd 已导入并启用", Toast.LENGTH_SHORT).show()
