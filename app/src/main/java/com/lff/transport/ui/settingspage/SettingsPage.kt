@@ -82,8 +82,11 @@ import com.lff.transport.data.model.ServiceRuntimeState
 import com.lff.transport.data.model.ThemeMode
 import com.lff.transport.data.repository.SettingsRepository
 import com.lff.transport.service.TransportTileService
+import com.lff.transport.ui.configpage.BuiltInDirectoryPickerDialog
+import com.lff.transport.ui.configpage.DirectoryPickerMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * 设置页：包含运行模式、映射方式、自定义 SMB、自定义端口、传输与安全、连接与保活、外观与通知、运行日志、允许所有分区与关于卡片
@@ -199,12 +202,20 @@ fun SettingsPage(
         }
     }
 
-    // 使用系统文档选择器导入自定义 SMB 程序
+    var showSmbFilePicker by remember { mutableStateOf(false) }
     val customSmbPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             pendingCustomSmbUri = uri
+        }
+    }
+
+    fun selectCustomSmb() {
+        if (settings.useSystemPicker || !hasAllFilesAccess) {
+            customSmbPicker.launch(arrayOf("*/*"))
+        } else {
+            showSmbFilePicker = true
         }
     }
 
@@ -691,7 +702,7 @@ fun SettingsPage(
                 SettingsSection(
                     title = "自定义 smbd",
                     modifier = Modifier.clickable(enabled = !isImportingCustomSmb) {
-                        customSmbPicker.launch(arrayOf("*/*"))
+                        selectCustomSmb()
                     }
                 ) {
                     Text(
@@ -727,7 +738,7 @@ fun SettingsPage(
                         enabled = !isImportingCustomSmb,
                         onCheckedChange = { enabled ->
                             if (enabled && settings.customSmbHash.isBlank()) {
-                                customSmbPicker.launch(arrayOf("*/*"))
+                                selectCustomSmb()
                             } else {
                                 scope.launch {
                                     settingsRepository.updateCustomSmb(enabled, settings.customSmbHash)
@@ -742,7 +753,7 @@ fun SettingsPage(
                     ) {
                         FilledTonalButton(
                             enabled = !isImportingCustomSmb,
-                            onClick = { customSmbPicker.launch(arrayOf("*/*")) }
+                            onClick = { selectCustomSmb() }
                         ) {
                             Text(if (settings.customSmbHash.isBlank()) "选择文件" else "更换文件")
                         }
@@ -1141,7 +1152,7 @@ fun SettingsPage(
                 SettingsSection(title = "文件选择器") {
                     SwitchRow(
                         title = "使用系统选择器",
-                        subtitle = "开启后添加映射文件夹时调用系统自带选择器；关闭时使用内置多选目录浏览器",
+                        subtitle = "添加映射文件夹或选择自定义 smbd 时，开启后使用系统选择器，关闭后优先使用内置选择器。",
                         checked = settings.useSystemPicker,
                         onCheckedChange = { enabled ->
                             scope.launch { settingsRepository.updateUseSystemPicker(enabled) }
@@ -1312,6 +1323,18 @@ fun SettingsPage(
                 ) {
                     Text("取消")
                 }
+            }
+        )
+    }
+
+    if (showSmbFilePicker) {
+        BuiltInDirectoryPickerDialog(
+            mode = DirectoryPickerMode.SMB_FILE,
+            allowAllPartitions = false,
+            onDismiss = { showSmbFilePicker = false },
+            onConfirmPaths = { paths ->
+                showSmbFilePicker = false
+                pendingCustomSmbUri = paths.singleOrNull()?.let { File(it).toUri() }
             }
         )
     }

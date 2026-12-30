@@ -1031,7 +1031,7 @@ fun ConfigPage(
                         }
                     }
 
-                    DirectoryPickerMode.MOUNT_TARGET -> Unit
+                    DirectoryPickerMode.MOUNT_TARGET, DirectoryPickerMode.SMB_FILE -> Unit
                 }
             }
         )

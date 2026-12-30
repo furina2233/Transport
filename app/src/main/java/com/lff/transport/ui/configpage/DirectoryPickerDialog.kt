@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -63,7 +64,9 @@ enum class DirectoryPickerMode {
     /** 选择移动目标文件夹 */
     MOVE_TARGET,
     /** 选择远端文件夹的本地挂载目标位置 */
-    MOUNT_TARGET
+    MOUNT_TARGET,
+    /** 选择可执行程序文件 */
+    SMB_FILE
 }
 
 /**
@@ -91,29 +94,44 @@ fun BuiltInDirectoryPickerDialog(
     }
     var currentPath by remember(startPath) { mutableStateOf(startPath) }
     var subDirs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var files by remember { mutableStateOf<List<String>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var reloadTick by remember { mutableIntStateOf(0) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val canGoUp = currentPath != rootBoundary
 
-    LaunchedEffect(currentPath, allowAllPartitions, reloadTick) {
+    LaunchedEffect(currentPath, allowAllPartitions, mode, reloadTick) {
         if (reloadTick == 0) isLoading = true
-        subDirs = withContext(Dispatchers.IO) {
-            val direct = File(currentPath).listFiles()
+        val (directories, readableFiles) = withContext(Dispatchers.IO) {
+            val entries = File(currentPath).listFiles()
+            val visibleFiles = if (mode == DirectoryPickerMode.SMB_FILE) {
+                entries?.asSequence()
+                    ?.filter { it.isFile && it.canRead() }
+                    ?.map { it.name }
+                    ?.sortedBy { it.lowercase() }
+                    ?.toList()
+                    ?: emptyList()
+            } else {
+                emptyList()
+            }
+            val direct = entries
                 ?.asSequence()
                 ?.filter { it.isDirectory }
                 ?.map { it.name }
                 ?.sortedBy { it.lowercase() }
                 ?.toList()
-            if (direct != null) {
+            val visibleDirectories = if (direct != null) {
                 direct
             } else if (allowAllPartitions) {
                 RootShellHelper.listSubDirectories(currentPath, showHidden = true)
             } else {
                 emptyList()
             }
+            visibleDirectories to visibleFiles
         }
+        subDirs = directories
+        files = readableFiles
         isLoading = false
     }
 
@@ -154,12 +172,14 @@ fun BuiltInDirectoryPickerDialog(
         DirectoryPickerMode.COPY_TARGET -> "选择复制目标位置"
         DirectoryPickerMode.MOVE_TARGET -> "选择移动目标位置"
         DirectoryPickerMode.MOUNT_TARGET -> "选择挂载目标位置"
+        DirectoryPickerMode.SMB_FILE -> "选择 smbd 文件"
     }
     val confirmLabel = when (mode) {
         DirectoryPickerMode.MAP_FOLDERS -> if (selectedPaths.isNotEmpty()) "确认 (${selectedPaths.size})" else "确认"
         DirectoryPickerMode.COPY_TARGET -> "复制到此处"
         DirectoryPickerMode.MOVE_TARGET -> "移动到此处"
         DirectoryPickerMode.MOUNT_TARGET -> "挂载到此处"
+        DirectoryPickerMode.SMB_FILE -> ""
     }
 
     AlertDialog(
@@ -213,7 +233,7 @@ fun BuiltInDirectoryPickerDialog(
                     ) {
                         Text("正在读取目录...", style = MaterialTheme.typography.bodySmall)
                     }
-                } else if (subDirs.isEmpty()) {
+                } else if (subDirs.isEmpty() && files.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -221,7 +241,11 @@ fun BuiltInDirectoryPickerDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (mode == DirectoryPickerMode.MAP_FOLDERS) "当前目录下无子文件夹" else "无子目录，可直接选择当前位置",
+                            text = when (mode) {
+                                DirectoryPickerMode.MAP_FOLDERS -> "当前目录下无子文件夹"
+                                DirectoryPickerMode.SMB_FILE -> "当前目录下无可读文件或子目录"
+                                else -> "无子目录，可直接选择当前位置"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -232,7 +256,7 @@ fun BuiltInDirectoryPickerDialog(
                             .fillMaxWidth()
                             .heightIn(max = 300.dp)
                     ) {
-                        items(subDirs, key = { it }) { dirName ->
+                        items(subDirs, key = { "dir:$it" }) { dirName ->
                             val childPath = if (currentPath == "/") {
                                 "/$dirName"
                             } else {
@@ -286,22 +310,48 @@ fun BuiltInDirectoryPickerDialog(
                                 }
                             }
                         }
+                        items(files, key = { "file:$it" }) { fileName ->
+                            val filePath = File(currentPath, fileName).path
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onConfirmPaths(listOf(filePath)) }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.InsertDriveFile,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = fileName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = mode != DirectoryPickerMode.MAP_FOLDERS || selectedPaths.isNotEmpty(),
-                onClick = {
-                    if (mode == DirectoryPickerMode.MAP_FOLDERS) {
-                        onConfirmPaths(selectedPaths.sorted())
-                    } else {
-                        onConfirmPaths(listOf(currentPath))
+            if (mode != DirectoryPickerMode.SMB_FILE) {
+                TextButton(
+                    enabled = mode != DirectoryPickerMode.MAP_FOLDERS || selectedPaths.isNotEmpty(),
+                    onClick = {
+                        if (mode == DirectoryPickerMode.MAP_FOLDERS) {
+                            onConfirmPaths(selectedPaths.sorted())
+                        } else {
+                            onConfirmPaths(listOf(currentPath))
+                        }
                     }
+                ) {
+                    Text(confirmLabel)
                 }
-            ) {
-                Text(confirmLabel)
             }
         },
         dismissButton = {
