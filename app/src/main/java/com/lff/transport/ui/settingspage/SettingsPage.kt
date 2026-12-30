@@ -232,7 +232,7 @@ fun SettingsPage(
                         text = if (selectedNetworkMode == NetworkMode.HOTSPOT) {
                             "电脑连接手机热点后访问共享服务。"
                         } else {
-                            "手机和电脑连接同一 Wi‑Fi 后访问共享服务。路由器需允许设备互访。"
+                            "手机和电脑需连接同一 Wi‑Fi，路由器需允许设备互访。\n开启 VPN 后若无法连接，请在 VPN 中允许局域网访问，或将电脑的局域网 IP 设为直连。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

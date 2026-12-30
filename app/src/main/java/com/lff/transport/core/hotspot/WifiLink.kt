@@ -27,7 +27,15 @@ data class WifiLink(
         val local = ByteBuffer.wrap(InetAddresses.parseNumericAddress(info.ipAddress).address).int
         val target = ByteBuffer.wrap(address.address).int
         val mask = if (prefixLength == 0) 0 else -1 shl (32 - prefixLength)
-        if ((local and mask) != (target and mask)) return "固定 IP 需与当前 Wi-Fi 地址 ${info.ipAddress}/$prefixLength 同网段"
+        val subnet = local and mask
+        if (subnet != (target and mask)) {
+            if (prefixLength >= 31) return "当前 Wi-Fi 网段无法添加额外的固定 IP"
+            fun ipv4(value: Int) = ByteBuffer.allocate(4).putInt(value).array()
+                .joinToString(".") { (it.toInt() and 255).toString() }
+            val first = ipv4(subnet + 1)
+            val last = ipv4((subnet or mask.inv()) - 1)
+            return "固定 IP 不在当前 Wi-Fi 网段内，请在 $first 至 $last 之间选择空闲地址，并避开网关。"
+        }
         if (prefixLength < 31 && ((target and mask.inv()) == 0 || (target or mask) == -1)) {
             return "固定 IP 不能使用网络地址或广播地址"
         }

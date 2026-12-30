@@ -164,7 +164,9 @@ fun HomePage(
             Spacer(modifier = Modifier.height(32.dp))
 
             // 服务运行状态展示区
-            if (runtimeState.isRunning && runtimeState.isPaused) {
+            if (runtimeState.isTransitioning) {
+                Spacer(modifier = Modifier.height(24.dp))
+            } else if (runtimeState.isRunning && runtimeState.isPaused) {
                 Text(
                     text = "服务暂停中，将电脑连接热点自动恢复",
                     style = MaterialTheme.typography.titleMedium,
