@@ -24,20 +24,7 @@ object IpConflictChecker {
 
         // 先排除本机 local 路由（含热点网关与历史残留），再刷新该 IP 的 ARP 缓存并用 ping + ip neigh 实时探测
         val rootProbe = runCatching {
-            val res = RootShellHelper.exec(
-                """
-                if ip route get $ip 2>/dev/null | grep -q '^local '; then
-                  echo "SELF"
-                else
-                  ip neigh flush to $ip 2>/dev/null || true
-                  if ping -c 1 -W 1 $ip >/dev/null 2>&1; then
-                    echo "IN_USE"
-                  elif ip neigh show $ip 2>/dev/null | grep -Eq 'lladdr [0-9a-fA-F:]{17}.*(REACHABLE|DELAY|PERMANENT)'; then
-                    echo "IN_USE"
-                  fi
-                fi
-                """.trimIndent()
-            )
+            val res = RootShellHelper.exec("network/ip_conflict_probe.sh", ip)
             when {
                 res.out.any { it.trim() == "SELF" } -> false
                 res.out.any { it.trim() == "IN_USE" } -> true
@@ -54,7 +41,7 @@ object IpConflictChecker {
 
         // 无 ROOT 时的轻量 ping 兜底
         val pingHit = runCatching {
-            val process = ProcessBuilder("ping", "-c", "1", "-W", "1", ip).start()
+            val process = RootShellHelper.startProcess("network/ping_once.sh", ip)
             process.waitFor() == 0
         }.getOrDefault(false)
         if (pingHit) {
@@ -70,21 +57,8 @@ object IpConflictChecker {
         if (link.validateFixedIp(ip) != null) return@withContext Probe.UNKNOWN
         if (ip == link.info.ipAddress) return@withContext Probe.CLEAR
         if (isLocalDeviceIp(ip)) return@withContext Probe.OCCUPIED
-        val iface = RootShellHelper.escapeSingleQuotes(link.info.interfaceName)
         runCatching {
-            val result = RootShellHelper.exec(
-                """
-                if ping -I '$iface' -c 1 -W 2 $ip >/dev/null 2>&1; then
-                  echo REPLY
-                else
-                  neighbor=$(ip neigh show to $ip dev '$iface')
-                  case "${'$'}neighbor" in
-                    *INCOMPLETE*) sleep 2; ip neigh show to $ip dev '$iface' ;;
-                    *) echo "${'$'}neighbor" ;;
-                  esac
-                fi
-                """.trimIndent()
-            )
+            val result = RootShellHelper.exec("network/wifi_ip_probe.sh", ip, link.info.interfaceName)
             when {
                 !result.isSuccess -> Probe.UNKNOWN
                 result.out.any { it == "REPLY" || "lladdr" in it } -> Probe.OCCUPIED

@@ -164,36 +164,35 @@ object RemoteMountManager {
         if (!RootShellHelper.requestRootAccess()) {
             error("FUSE 挂载需要 ROOT 权限，请在设置页切换至 ROOT 模式或改用 SAF 方式")
         }
-        val rcloneCheck = RootShellHelper.exec(
-            "command -v rclone 2>/dev/null || ls /data/local/tmp/rclone /data/data/com.termux/files/usr/bin/rclone 2>/dev/null | head -n 1"
-        )
+        val rcloneCheck = RootShellHelper.exec("mount/find-rclone.sh")
         val rcloneBin = rcloneCheck.out.firstOrNull { it.isNotBlank() }?.trim()
         if (rcloneBin.isNullOrBlank()) {
             error("当前设备未检测到 rclone/fusermount 环境，无法执行 FUSE 挂载，建议在设置页将远程连接切换为 SAF 方式")
         }
 
         val mountDir = File(targetDirPath).apply { if (!exists()) mkdirs() }
-        val escBin = RootShellHelper.escapeSingleQuotes(rcloneBin)
-        val escMount = RootShellHelper.escapeSingleQuotes(mountDir.absolutePath)
-        val remoteSpec = when (normConn.protocol) {
+        val (remoteProtocol, remoteSpecPath, remoteUser) = when (normConn.protocol) {
             RemoteProtocol.SMB -> {
                 val share = normConn.shareName.trim('/')
                 val sub = remotePath.trim('/')
                 val pathPart = if (sub.isEmpty()) share else "$share/$sub"
-                val userFlag = if (normConn.anonymous) "" else "--smb-user '${RootShellHelper.escapeSingleQuotes(normConn.username)}'"
-                ":smb,host='${RootShellHelper.escapeSingleQuotes(normConn.host)}',port=${normConn.port}:$pathPart $userFlag"
+                Triple("smb", pathPart, if (normConn.anonymous) "" else normConn.username)
             }
 
             RemoteProtocol.FTP -> {
                 val sub = remotePath.trim('/')
-                val userFlag = if (normConn.anonymous) "--ftp-user anonymous" else "--ftp-user '${RootShellHelper.escapeSingleQuotes(normConn.username)}'"
-                ":ftp,host='${RootShellHelper.escapeSingleQuotes(normConn.host)}',port=${normConn.port}:$sub $userFlag"
+                Triple("ftp", sub, if (normConn.anonymous) "anonymous" else normConn.username)
             }
         }
-
         val res = RootShellHelper.exec(
-            "mkdir -p '$escMount'",
-            "nohup '$escBin' mount $remoteSpec '$escMount' --vfs-cache-mode writes --allow-other </dev/null >/dev/null 2>&1 &"
+            "mount/start-fuse.sh",
+            rcloneBin,
+            remoteProtocol,
+            normConn.host,
+            normConn.port.toString(),
+            remoteSpecPath,
+            remoteUser,
+            mountDir.absolutePath
         )
         if (!res.isSuccess) {
             error("FUSE 挂载执行失败，设备可能受 SELinux 或命名空间限制，建议改用 SAF 方式")
@@ -202,7 +201,6 @@ object RemoteMountManager {
 
     private suspend fun unmountFusePath(mountPath: String) {
         if (mountPath.isBlank()) return
-        val escMount = RootShellHelper.escapeSingleQuotes(mountPath)
-        RootShellHelper.exec("umount '$escMount' 2>/dev/null || umount -l '$escMount' 2>/dev/null || true")
+        RootShellHelper.exec("mount/stop-fuse.sh", mountPath)
     }
 }

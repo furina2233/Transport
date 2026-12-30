@@ -9,7 +9,6 @@ import com.lff.transport.core.root.RootShellHelper
 import com.lff.transport.data.model.AppSettings
 import com.lff.transport.data.model.VirtualNode
 import com.lff.transport.data.model.VirtualNodeType
-import com.topjohnwu.superuser.Shell
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -234,14 +233,10 @@ class VirtualFileSystem(
 
         if (allowRootRead && realFile != null) {
             // ROOT 全分区读取兜底，关闭流时同步销毁 su 子进程防止进程泄漏
-            val escaped = RootShellHelper.escapeSingleQuotes(realFile.absolutePath)
-            val cmd = if (offset > 0L) {
-                "tail -c +${offset + 1} '$escaped' 2>/dev/null"
-            } else {
-                "cat '$escaped' 2>/dev/null"
-            }
+            if (offset == Long.MAX_VALUE) return null
+            val startPosition = if (offset > 0L) (offset + 1).toString() else "0"
             val process = runCatching {
-                ProcessBuilder("su", "-c", cmd).start()
+                RootShellHelper.startRootProcess("vfs/read-file.sh", realFile.absolutePath, startPosition)
             }.getOrNull() ?: return null
             return object : FilterInputStream(process.inputStream) {
                 override fun close() {
@@ -456,8 +451,7 @@ class VirtualFileSystem(
         }
 
         if (allowRootRead && realFile != null) {
-            val escaped = RootShellHelper.escapeSingleQuotes(realFile.absolutePath)
-            val res = Shell.cmd("stat -c '%F|%s|%Y' '$escaped' 2>/dev/null").exec()
+            val res = RootShellHelper.execBlocking("vfs/stat-entry.sh", realFile.absolutePath)
             val line = res.out.firstOrNull() ?: return null
             val parts = line.split('|')
             if (parts.size == 3) {
@@ -516,8 +510,7 @@ class VirtualFileSystem(
         }
 
         if (allowRootRead && realFile != null) {
-            val escaped = RootShellHelper.escapeSingleQuotes(realFile.absolutePath)
-            val res = Shell.cmd("ls -1Ap '$escaped' 2>/dev/null").exec()
+            val res = RootShellHelper.execBlocking("vfs/list-entries.sh", realFile.absolutePath)
             if (res.isSuccess) {
                 return res.out.filter { it.isNotBlank() && it != "./" && it != "../" }.map { raw ->
                     val isDir = raw.endsWith("/")

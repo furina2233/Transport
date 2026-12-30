@@ -4,7 +4,8 @@ set -euo pipefail
 abi=${1:?请指定 armeabi-v7a、x86 或 x86_64}
 repo=${2:?请指定 Android-for-arm64_elf 源码根目录}
 src=$(realpath "$repo/samba")
-out=$(cd "$(dirname "$0")" && pwd)
+scripts=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath "$scripts/../../smbd")
 export BASE=$(mktemp -d)
 echo "构建目录 $BASE"
 cd "$BASE"
@@ -51,33 +52,14 @@ CXX=${target}28-clang++ ./configure "${common[@]}" --disable-cxx --disable-doc \
 make -j"$JOBS" CC_FOR_BUILD=gcc && make install CC_FOR_BUILD=gcc
 cd "$BASE"
 # 构建机运行 Heimdal 代码生成器，目标程序与配置探针使用静态 Bionic。
-cat > hostcc <<'EOF'
-#!/bin/bash
-exec /usr/bin/gcc -D_GNU_SOURCE -D_SAMBA_HOSTCC_ "$@" -l:libbsd.so.0
-EOF
-cat > cc <<'EOF'
-#!/bin/bash
-args=()
-libs=()
-link=yes
-for arg; do
- case "$arg" in
- -c|-E|-S|-shared) link=no ;;
- -pie|-no-pie) continue ;;
- -lgnutls|*libgnutls.a) libs=(-lhogweed -lnettle -lgmp) ;;
- esac
- args+=("$arg")
-done
-if [[ $link = yes ]]; then args+=(-static -Wl,-Bstatic); args=("${args[@]/-Wl,-Bdynamic/-Wl,-Bstatic}"); else args=("${args[@]/-Wl,-Bstatic/-Wl,-Bdynamic}"); fi
-exec "$TARGET_CC" -Qunused-arguments -I"$SAMBA_PREFIX/include" -L"$SAMBA_PREFIX/lib" "${args[@]}" "${libs[@]}"
-EOF
-chmod +x hostcc cc
+install -m 755 "$scripts/hostcc.sh" "$BASE/hostcc"
+install -m 755 "$scripts/cc.sh" "$BASE/cc"
 export CC=$BASE/cc PKG_CONFIG=$BASE/tools/pkg-config-static.sh
 export CFLAGS="-Os $lfs -fPIE -ffunction-sections -fdata-sections"
 export ANDROID_SYSROOT=$NDK/sysroot SAMBA_ANSWERS=$BASE/answers
 cd "$BASE/samba-4.25.1"
 sed -i 's@/data/adb/modules/smbdwebui/bin@/data/adb/transport/bin@g;s@/data/adb/smbdwebui/runtime/log@/data/local/tmp/transport_smb@g' dynconfig/dynconfig.c
-if [[ $abi != x86_64 ]]; then source "$out/patch32.sh"; fi
+if [[ $abi != x86_64 ]]; then source "$scripts/patch32.sh"; fi
 # NDK 静态库提供这两个符号，API 28 的头文件未声明。
 sed -i '/^#include "includes.h"/a extern int renameat2(int, const char*, int, const char*, unsigned);\nextern ssize_t copy_file_range(int, off64_t*, int, off64_t*, size_t, unsigned);' source3/modules/vfs_default.c
 cat > "$SAMBA_PREFIX/lib/pkgconfig/zlib.pc" <<EOF

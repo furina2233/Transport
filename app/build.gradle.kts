@@ -31,12 +31,14 @@ android {
         applicationId = "com.lff.transport"
         minSdk = 30
         targetSdk = 36
-        versionCode = 48
-        versionName = "1.2.13"
+        versionCode = 49
+        versionName = "1.2.14"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BUILD_TIME_CST", "\"$buildTimeCst\"")
     }
+
+    sourceSets.getByName("main").assets.directories.add("../scripts/android")
 
     androidResources {
         // 仅保留中英文资源以缩小包体
