@@ -21,7 +21,7 @@
 ## 4. 服务热重载与 ROOT 引擎安全约束
 - 服务运行期间支持全局设置热重载，设置项发生变动时防抖后自动平滑重启服务；配置页虚拟目录树变更实时生效。
 - 分享文件接收（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）必须在 `MainActivity.lifecycleScope` 中独立执行，不得放在会被重组取消的 `LaunchedEffect` 中，并同时兼容 `EXTRA_STREAM` 与 `ClipData`。
-- 内嵌静态 `smbd`（`app/src/main/jniLibs/arm64-v8a/libtransport_smb.so`）启动时必须使用标准 `-D` 守护进程模式让其独立调用 `setsid()` 建新进程组，**严禁传递 `--no-process-group`**；停止时必须通过 PID 文件精准 `kill -TERM`，防止误杀系统进程组引发软重启。
+- 内嵌静态 `smbd`（`app/src/main/jniLibs/arm64-v8a/libsmbd.so`）启动时必须使用标准 `-D` 守护进程模式让其独立调用 `setsid()` 建新进程组，**严禁传递 `--no-process-group`**；停止时必须通过 PID 文件精准 `kill -TERM`，防止误杀系统进程组引发软重启。
 - SMB 虚拟目录树使用符号链接指向底层 `/data/media/0`（绕过 FUSE），**严禁对 `/storage/emulated/0` 执行 `mount --bind` / `umount -l`**，避免影响 Android `MS_SHARED` 共享存储挂载树。
 - ROOT 固定 IP 模式采用无损叠加 `<fixedIp>/32` 静态地址与本地路由，**严禁清空热点原有网关 IP**，避免已连接设备断网。
 

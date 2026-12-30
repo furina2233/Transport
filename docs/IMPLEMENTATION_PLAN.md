@@ -13,7 +13,7 @@
 | 常规模式协议 | Apache MINA FtpServer（`ftpserver-core`） | 通过自定义 `FileSystemFactory` / `FileSystemView` / `FtpFile` 挂载应用内的虚拟目录树 |
 | Root 权限管理 | `com.github.topjohnwu.libsu:core` | 稳定的 Root Shell 会话管理与结果/错误码回传 |
 | mDNS 广播 | `org.jmdns:jmdns` + `WifiManager.MulticastLock` | 显式绑定到热点网卡 IPv4 地址，广播 `.local` 主机名与服务记录 |
-| SMB2/3 服务端（ROOT） | 交叉编译轻量 SMB2/3 原生二进制（打包至 `jniLibs/<abi>/libtransport_smb.so`）+ `mount --bind` | 规避 Android 10+ 对应用数据目录执行二进制的 W^X 限制，原生支持 Windows 10/11 必需的 SMB2/3 与 TCP 445 端口 |
+| SMB2/3 服务端（ROOT） | 交叉编译轻量 SMB2/3 原生二进制（打包至 `jniLibs/<abi>/libsmbd.so`）+ `mount --bind` | 规避 Android 10+ 对应用数据目录执行二进制的 W^X 限制，原生支持 Windows 10/11 必需的 SMB2/3 与 TCP 445 端口 |
 | 保活与前台服务 | `ForegroundService`（`dataSync` 类型）+ `WifiLock` | 保持局域网传输稳定，通知栏实时展示映射地址与停止入口 |
 
 > 注：AGP 9.x 已内置 Kotlin 支持，配置 Compose 时不要添加 `org.jetbrains.kotlin.android` 插件，仅需在 `libs.versions.toml` 与模块配置中启用 `org.jetbrains.kotlin.plugin.compose`。
@@ -161,7 +161,7 @@ flowchart TD
 
 #### 1. SMB 映射
 - **目录树构建**：服务启动时在应用受控运行目录（`/data/local/tmp/transport_smb/mnt`）按配置页结构创建普通虚拟文件夹，并为每个 `MAPPED_DIR` 创建指向底层真实物理路径（`/storage/emulated/0` 自动映射为 `/data/media/0` 绕过 FUSE）的符号链接，配合 Samba `follow symlinks` 与 `wide links` 透明穿透，避免 `mount`/`umount` 影响 Android 系统存储挂载树。
-- **SMB2/3 服务与端口**：内置 `arm64-v8a` 完全静态编译的 Samba `smbd`（`jniLibs/arm64-v8a/libtransport_smb.so`），通过 `libsu` 以 root 权限直接监听 TCP 445 端口并动态生成 `smb.conf` 与 `smbpasswd`（支持只读/读写、匿名与 NTLMv2 账号密码），停服时按 PID 文件精准终止进程并清理临时符号链接树。
+- **SMB2/3 服务与端口**：内置 `arm64-v8a` 完全静态编译的 Samba `smbd`（`jniLibs/arm64-v8a/libsmbd.so`），通过 `libsu` 以 root 权限直接监听 TCP 445 端口并动态生成 `smb.conf` 与 `smbpasswd`（支持只读/读写、匿名与 NTLMv2 账号密码），停服时按 PID 文件精准终止进程并清理临时符号链接树。
 
 #### 2. mDNS 映射
 - 获取 `WifiManager.MulticastLock`，使用 `JmDNS.create(hotspotInetAddress, hostName)` 显式绑定热点网卡 IP，发布主机名（如 `transport.local`）及 `_ftp._tcp.local.`（或 `_smb._tcp.local.`）服务记录。

@@ -689,7 +689,7 @@ fun SettingsPage(
 
             item {
                 SettingsSection(
-                    title = "自定义 libtransport_smb.so",
+                    title = "自定义 smbd",
                     modifier = Modifier.clickable(enabled = !isImportingCustomSmb) {
                         customSmbPicker.launch(arrayOf("*/*"))
                     }
@@ -1321,9 +1321,9 @@ fun SettingsPage(
             onDismissRequest = {
                 if (!isImportingCustomSmb) pendingCustomSmbUri = null
             },
-            title = { Text("确认导入自定义 SMB 程序") },
+            title = { Text("确认导入 smbd") },
             text = {
-                Text("所选文件将在 ROOT 权限下运行。请仅选择来自可信来源的 libtransport_smb.so 文件。")
+                Text("所选文件将在 ROOT 权限下运行。请仅选择来自可信来源的 smbd 文件。")
             },
             confirmButton = {
                 TextButton(
@@ -1338,7 +1338,7 @@ fun SettingsPage(
                                     SmbBinary.removePrevious(context, settings.customSmbHash, newHash)
                                 }
                                 pendingCustomSmbUri = null
-                                Toast.makeText(context, "自定义 SMB 文件已导入并启用", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "自定义 smbd 已导入并启用", Toast.LENGTH_SHORT).show()
                             } catch (exception: kotlinx.coroutines.CancellationException) {
                                 throw exception
                             } catch (exception: Exception) {

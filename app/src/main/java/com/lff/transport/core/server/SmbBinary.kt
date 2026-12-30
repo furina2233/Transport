@@ -16,13 +16,20 @@ import java.security.MessageDigest
 
 /** 内嵌程序由系统安装，自定义程序只使用用户确认后导入的私有副本。 */
 object SmbBinary {
-    private const val NAME = "libtransport_smb.so"
+    private const val NAME = "smbd"
     private val hashPattern = Regex("[a-f0-9]{64}")
     private val deviceAbi get() = Build.SUPPORTED_ABIS.firstOrNull() ?: "未知架构"
 
     private fun customFile(context: Context, hash: String): File {
         require(hashPattern.matches(hash)) { "请重新选择自定义 $NAME" }
-        return File(context.noBackupFilesDir, "smb/$hash/$NAME")
+        val directory = File(context.noBackupFilesDir, "smb/$hash")
+        val file = File(directory, NAME)
+        // 兼容已导入的私有副本，重命名失败时仍可读取原文件。
+        if (!file.exists()) {
+            val legacy = File(directory, "libtransport_smb.so")
+            if (legacy.isFile && !legacy.renameTo(file) && !file.exists()) return legacy
+        }
+        return file
     }
 
     fun startupIssue(context: Context, settings: AppSettings): String? {
@@ -99,7 +106,7 @@ object SmbBinary {
     fun resolve(context: Context, settings: AppSettings): String {
         startupIssue(context, settings)?.let { error(it) }
         if (!settings.useCustomSmb) {
-            val file = File(context.applicationInfo.nativeLibraryDir, NAME)
+            val file = File(context.applicationInfo.nativeLibraryDir, "libsmbd.so")
             check(file.isFile) { "找不到内嵌 $NAME" }
             return file.absolutePath
         }
@@ -109,7 +116,7 @@ object SmbBinary {
             val buffer = ByteArray(65536)
             while (stream.read(buffer) != -1) Unit
         }
-        check(digest.digest().toHexString() == settings.customSmbHash) { "自定义 SMB 文件已变化，请重新选择" }
+        check(digest.digest().toHexString() == settings.customSmbHash) { "自定义 smbd 文件已变化，请重新选择" }
         validateElf(file)
         return file.absolutePath
     }
